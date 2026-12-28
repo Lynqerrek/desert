@@ -5,12 +5,7 @@ import {
   SUN_DIRECTION,
   WIND_DIR,
 } from './desertNoise';
-import {
-  CAPE_SHADOW_COLS,
-  CAPE_SHADOW_ROWS,
-  CAPE_SHADOW_VERT_COUNT,
-  type ShadowCapsule,
-} from './createHumanBody';
+import { type ShadowCapsule } from './createHumanBody';
 
 const MAX_CAPSULES = 2;
 const PUFF_COUNT = 80;
@@ -45,13 +40,9 @@ const SHADOW_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform vec3 uSunDir;
-uniform vec3 uSunR;
-uniform vec3 uSunU;
 uniform vec4 uCapA[${MAX_CAPSULES}]; // (ax, ay, az, r)
 uniform vec4 uCapB[${MAX_CAPSULES}]; // (bx, by, bz, 0)
 uniform int uCapCount;
-uniform vec3 uCapeVerts[${CAPE_SHADOW_VERT_COUNT}]; // (sunU, sunV, sunDepth)
-uniform vec4 uCapeBounds; // (minU, minV, maxU, maxV) padded by penumbra
 uniform vec3 uFootL;
 uniform vec3 uFootR;
 
@@ -133,52 +124,6 @@ void main() {
     shadow = max(shadow, occ * distFade);
   }
 
-  // 2. Continuous gap-free woven cape cloth silhouette projected orthogonally along sun rays
-  vec2 pUV = vec2(dot(ro, uSunR), dot(ro, uSunU));
-  if (
-    pUV.x >= uCapeBounds.x &&
-    pUV.x <= uCapeBounds.z &&
-    pUV.y >= uCapeBounds.y &&
-    pUV.y <= uCapeBounds.w
-  ) {
-    float pDepth = dot(ro, rd);
-    float capeShadow = 0.0;
-
-    for (int r = 0; r < ${CAPE_SHADOW_ROWS - 1}; r++) {
-      int rowA = r * ${CAPE_SHADOW_COLS};
-      int rowB = rowA + ${CAPE_SHADOW_COLS};
-      for (int c = 0; c < ${CAPE_SHADOW_COLS - 1}; c++) {
-        vec3 va = uCapeVerts[rowA + c];
-        vec3 vb = uCapeVerts[rowA + c + 1];
-        vec3 vc = uCapeVerts[rowB + c];
-        vec3 vd = uCapeVerts[rowB + c + 1];
-
-        // Evaluate per-triangle occlusion smoothly so overlapping folds never jump across Voronoi seams
-        float t1 = (va.z + vb.z + vc.z) * 0.333333 - pDepth;
-        float fade1 = smoothstep(-0.06, 0.16, t1);
-        if (fade1 > 0.001) {
-          float safeT1 = max(0.0, t1);
-          float pen1 = 0.042 + safeT1 * 0.048;
-          float sd1 = sdTriangle2D(pUV, va.xy, vc.xy, vb.xy);
-          float occ1 = (1.0 - smoothstep(-0.015, pen1, sd1)) * exp(-safeT1 * 0.072) * fade1;
-          capeShadow = max(capeShadow, occ1);
-        }
-
-        float t2 = (vb.z + vc.z + vd.z) * 0.333333 - pDepth;
-        float fade2 = smoothstep(-0.06, 0.16, t2);
-        if (fade2 > 0.001) {
-          float safeT2 = max(0.0, t2);
-          float pen2 = 0.042 + safeT2 * 0.048;
-          float sd2 = sdTriangle2D(pUV, vb.xy, vc.xy, vd.xy);
-          float occ2 = (1.0 - smoothstep(-0.015, pen2, sd2)) * exp(-safeT2 * 0.072) * fade2;
-          capeShadow = max(capeShadow, occ2);
-        }
-      }
-    }
-
-    shadow = max(shadow, capeShadow);
-  }
-
   float aoL = 0.0;
   vec2 dL = vWorldPos.xz - uFootL.xz;
   float dL2 = dot(dL, dL);
@@ -210,7 +155,6 @@ export interface DesertCharacterEffects {
     playerZ: number,
     capsules: ShadowCapsule[],
     capsuleCount: number,
-    capeVerts: Float32Array,
     footL: THREE.Vector3,
     footR: THREE.Vector3
   ) => void;
@@ -245,8 +189,6 @@ export interface DesertCharacterEffects {
 }
 
 const _sunVec = new THREE.Vector3(SUN_DIRECTION.x, SUN_DIRECTION.y, SUN_DIRECTION.z).normalize();
-const _sunR = new THREE.Vector3(0, 1, 0).cross(_sunVec).normalize();
-const _sunU = new THREE.Vector3().crossVectors(_sunVec, _sunR).normalize();
 const _windUx = WIND_DIR.x / Math.hypot(WIND_DIR.x, WIND_DIR.z);
 const _windUz = WIND_DIR.z / Math.hypot(WIND_DIR.x, WIND_DIR.z);
 
@@ -267,11 +209,6 @@ export function createDesertCharacterEffects(
     capAUniform.push(new THREE.Vector4(0, 0, 0, 0.1));
     capBUniform.push(new THREE.Vector4(0, 0, 0, 0));
   }
-  const capeVertsUniform: THREE.Vector3[] = [];
-  for (let i = 0; i < CAPE_SHADOW_VERT_COUNT; i++) {
-    capeVertsUniform.push(new THREE.Vector3());
-  }
-
   const shadowMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: SHADOW_VERTEX_SHADER,
@@ -280,13 +217,9 @@ export function createDesertCharacterEffects(
       uCenterXZ: { value: new THREE.Vector2(0, 0) },
       uSunXZ: { value: new THREE.Vector2(_sunVec.x, _sunVec.z) },
       uSunDir: { value: _sunVec.clone() },
-      uSunR: { value: _sunR.clone() },
-      uSunU: { value: _sunU.clone() },
       uCapA: { value: capAUniform },
       uCapB: { value: capBUniform },
       uCapCount: { value: 0 },
-      uCapeVerts: { value: capeVertsUniform },
-      uCapeBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
       uFootL: { value: new THREE.Vector3() },
       uFootR: { value: new THREE.Vector3() },
     },
@@ -368,7 +301,6 @@ export function createDesertCharacterEffects(
     playerZ: number,
     capsules: ShadowCapsule[],
     capsuleCount: number,
-    capeVerts: Float32Array,
     footL: THREE.Vector3,
     footR: THREE.Vector3
   ): void {
@@ -380,28 +312,6 @@ export function createDesertCharacterEffects(
       capAUniform[i].set(c.ax, c.ay, c.az, c.r);
       capBUniform[i].set(c.bx, c.by, c.bz, 0);
     }
-
-    // Project live 5x4 cape cloth grid into sun-orthographic plane (u, v, depth)
-    let minU = Infinity;
-    let minV = Infinity;
-    let maxU = -Infinity;
-    let maxV = -Infinity;
-    for (let i = 0; i < CAPE_SHADOW_VERT_COUNT; i++) {
-      const i3 = i * 3;
-      const vx = capeVerts[i3];
-      const vy = capeVerts[i3 + 1];
-      const vz = capeVerts[i3 + 2];
-      const u = vx * _sunR.x + vy * _sunR.y + vz * _sunR.z;
-      const v = vx * _sunU.x + vy * _sunU.y + vz * _sunU.z;
-      const d = vx * _sunVec.x + vy * _sunVec.y + vz * _sunVec.z;
-      capeVertsUniform[i].set(u, v, d);
-      if (u < minU) minU = u;
-      if (u > maxU) maxU = u;
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-    const pad = 0.78;
-    shadowMat.uniforms.uCapeBounds.value.set(minU - pad, minV - pad, maxU + pad, maxV + pad);
 
     shadowMat.uniforms.uFootL.value.copy(footL);
     shadowMat.uniforms.uFootR.value.copy(footR);

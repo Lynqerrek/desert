@@ -1147,9 +1147,9 @@ void main() {
 
   float groundY = sampleDesertHeight(worldXZ);
   float floatWave = sin(uTime * (0.75 + aSeed.y * 1.25) + aSeed.x * 31.4) * (0.34 + uWindGust * 0.24);
-  // Half of the sand drift skims directly across the dune surface; the rest floats gently overhead
-  float lowBand = aSeed.y < 0.5 ? aSeed.y * 1.7 : 0.80 + (aSeed.y - 0.5) * 7.8;
-  float y = groundY + 0.10 + lowBand * (1.0 - uWindGust * 0.15) + floatWave;
+  // Half of the sand drift skims directly across the dune surface; the rest rolls overhead
+  float lowBand = aSeed.y < 0.5 ? aSeed.y * 1.85 : 0.85 + (aSeed.y - 0.5) * 8.4;
+  float y = groundY + 0.08 + lowBand * (1.0 - uWindGust * 0.12) + floatWave;
 
   vec3 worldPos = vec3(worldXZ.x, y, worldXZ.y);
   vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
@@ -1157,15 +1157,16 @@ void main() {
 
   float dist = length(rel);
   float boxFade = 1.0 - smoothstep(uSpan * 0.30, uSpan * 0.49, max(abs(rel.x), abs(rel.y)));
-  float nearFade = smoothstep(1.2, 6.0, dist);
-  float heightBias = smoothstep(4.0, 26.0, groundY) * 0.5 + 0.5;
+  float nearFade = smoothstep(1.2, 5.2, dist);
+  float heightBias = smoothstep(4.0, 26.0, groundY) * 0.45 + 0.55;
 
-  vAlpha = boxFade * nearFade * heightBias * (0.22 + 0.22 * aSeed.y) * (0.78 + uWindGust * 0.92);
+  float baseAlpha = 0.26 + 0.24 * aSeed.y;
+  vAlpha = boxFade * nearFade * heightBias * baseAlpha * (0.85 + uWindGust * 0.72);
   vec3 viewDir = normalize(worldPos - cameraPosition);
   vSunDot = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
 
-  float baseSize = mix(145.0, 340.0, aSeed.y);
-  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 1.8, 86.0);
+  float baseSize = mix(195.0, 440.0, aSeed.y);
+  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 2.4, 110.0);
 }
 `;
 
@@ -1181,11 +1182,11 @@ void main() {
   vec4 tex = texture(uSpriteMap, gl_PointCoord);
   if (tex.a < 0.01) discard;
 
-  vec3 coolDust = vec3(0.46, 0.33, 0.36);
-  vec3 warmDust = vec3(0.95, 0.60, 0.36);
-  vec3 col = mix(coolDust, warmDust, pow(max(vSunDot, 0.0001), 1.6));
+  vec3 coolDust = vec3(0.42, 0.29, 0.30);
+  vec3 warmDust = vec3(0.86, 0.54, 0.31);
+  vec3 col = mix(coolDust, warmDust, pow(max(vSunDot, 0.0001), 1.45));
 
-  fragColor = vec4(col, tex.a * vAlpha);
+  fragColor = vec4(col, min(0.78, tex.a * vAlpha));
 }
 `;
 
@@ -1208,6 +1209,8 @@ out float vAlpha;
 out float vSunDot;
 out float vGlint;
 out float vSoftness;
+out vec2 vStreakDir;
+out float vStreakLen;
 
 ${DESERT_NOISE_GLSL}
 
@@ -1215,67 +1218,87 @@ void main() {
   vec2 liveWDir = normalize(uWindDir + vec2(0.0001));
   vec2 perpDir = vec2(-liveWDir.y, liveWDir.x);
 
-  // Balanced size distribution: crisp fine airborne sand dots with a few softly defocused close passes
-  float sizeRank = pow(aSeed.w, 1.35);
-  float isCloseBokeh = step(0.92, aSeed.w);
+  // Fine crisp airborne sand grains with occasional larger close bokeh passes
+  float sizeRank = pow(aSeed.w, 1.45);
+  float isCloseBokeh = step(0.93, aSeed.w);
 
-  // Brisk wind-driven advection scaled by height band
-  float speedMul = mix(4.2, 9.6, aSeed.y);
-  float swirl = sin(uTime * (1.5 + aSeed.w * 2.1) + aSeed.x * 37.0) * (0.18 + aSeed.y * 0.42);
+  // Height-stratified wind speed: faster overhead gusts, skimming saltation low over crests
+  float speedMul = mix(4.8, 12.2, aSeed.y);
+  float swirlFreq = 1.4 + aSeed.w * 2.4;
+  float swirl = sin(uTime * swirlFreq + aSeed.x * 37.0) * (0.20 + aSeed.y * 0.55);
   vec2 rawPos = aSeed.xz * uSpan + uWindOffset * speedMul + perpDir * swirl;
 
   vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
   vec2 worldXZ = uCamXZ + rel;
 
-  // Gentle organic gust clustering so dots move in natural desert breezes
-  vec2 plumeXZ = worldXZ - uWindOffset * 1.5;
-  vec2 plumeUV = vec2(dot(plumeXZ, liveWDir) * 0.14, dot(plumeXZ, perpDir) * 0.36);
-  float plumeNoise = dValueNoise(plumeUV);
-  float plumeMask = smoothstep(0.16, 0.78, plumeNoise + uWindGust * 0.28);
+  // Dual-scale gust plume clustering so air sand sweeps across the dunes in living ribbons
+  vec2 plumeXZ = worldXZ - uWindOffset * 2.1;
+  vec2 plumeUV = vec2(dot(plumeXZ, liveWDir) * 0.11, dot(plumeXZ, perpDir) * 0.34);
+  float plumeA = dValueNoise(plumeUV);
+  float plumeB = dValueNoise(plumeUV * vec2(2.3, 1.9) + vec2(5.7, -3.1));
+  float plumeMask = smoothstep(0.14, 0.80, plumeA * 0.68 + plumeB * 0.32 + uWindGust * 0.32);
 
   float groundY = sampleDesertHeight(worldXZ);
   float groundSun = sampleDesertHeight(worldXZ + uSunDir.xz * 1.4);
-  float sunSlopeLit = smoothstep(-0.35, 0.24, (groundY - groundSun) * 0.72 + 0.15);
+  float sunSlopeLit = smoothstep(-0.32, 0.22, (groundY - groundSun) * 0.72 + 0.16);
 
-  // Parabolic sand-skimming bounces low near the ground + airy floating sand dots overhead
-  float cycle = fract(uTime * (1.5 + aSeed.y * 1.9 + uWindGust * 0.9) + aSeed.w * 7.13 + aSeed.x * 11.7);
+  // 3 distinct airborne strata: low bouncing saltation, mid-air swept sheet, high drifting wisps
+  float cycle = fract(uTime * (1.6 + aSeed.y * 2.1 + uWindGust * 1.05) + aSeed.w * 7.13 + aSeed.x * 11.7);
   float parabola = 4.0 * cycle * (1.0 - cycle);
   float heightAbove;
-  if (aSeed.y < 0.62) {
-    float band = aSeed.y / 0.62;
-    heightAbove = 0.025 + band * 0.12 + parabola * (0.14 + band * 0.38 + uWindGust * 0.20);
+  float vertVel;
+  if (aSeed.y < 0.54) {
+    float band = aSeed.y / 0.54;
+    float arc = 0.16 + band * 0.44 + uWindGust * 0.24;
+    heightAbove = 0.02 + band * 0.14 + parabola * arc;
+    vertVel = (4.0 - 8.0 * cycle) * arc * 0.32;
+  } else if (aSeed.y < 0.84) {
+    float band = (aSeed.y - 0.54) / 0.30;
+    heightAbove = 0.34 + band * 1.45 + sin(cycle * 6.2831853 + aSeed.z * 5.0) * (0.18 + uWindGust * 0.22);
+    vertVel = cos(cycle * 6.2831853 + aSeed.z * 5.0) * 0.18;
   } else {
-    float band = (aSeed.y - 0.62) / 0.38;
-    heightAbove = 0.32 + band * 1.65 + sin(cycle * 6.2831853 + aSeed.z * 5.0) * (0.18 + uWindGust * 0.18);
+    float band = (aSeed.y - 0.84) / 0.16;
+    heightAbove = 1.65 + band * 2.6 + sin(uTime * 0.9 + aSeed.x * 19.0) * 0.32;
+    vertVel = cos(uTime * 0.9 + aSeed.x * 19.0) * 0.10;
   }
 
   vec3 worldPos = vec3(worldXZ.x, groundY + heightAbove, worldXZ.y);
   vec4 clipCur = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   gl_Position = clipCur;
 
+  // Project live 3D velocity vector into screen space for true wind-aligned sand streaks
+  vec3 windVel3 = vec3(liveWDir.x, vertVel, liveWDir.y) * (0.55 + uWindSpeed * 0.45 + uWindGust * 0.65);
+  vec4 clipAhead = projectionMatrix * viewMatrix * vec4(worldPos + windVel3 * 0.16, 1.0);
+  vec2 ndcCur = clipCur.xy / max(clipCur.w, 0.001);
+  vec2 ndcAhead = clipAhead.xy / max(clipAhead.w, 0.001);
+  vec2 screenVel = ndcAhead - ndcCur;
+  float screenLen = length(screenVel);
+  vStreakDir = screenLen > 0.0002 ? screenVel / screenLen : vec2(1.0, 0.0);
+  vStreakDir.y = -vStreakDir.y;
+  vStreakLen = clamp(screenLen * 11.0 + uWindGust * 0.45, 0.15, 0.90);
+
   float viewDist = length(worldPos - cameraPosition);
   float edgeDist = max(abs(rel.x), abs(rel.y));
-  float boxFade = 1.0 - smoothstep(uSpan * 0.34, uSpan * 0.495, edgeDist);
-  float nearFade = smoothstep(0.45, 1.35, viewDist);
-  float farFade = 1.0 - smoothstep(10.5, 22.5, viewDist);
-  float windVis = clamp(0.80 + uWindSpeed * 0.18 + uWindGust * 0.40, 0.72, 1.48);
+  float boxFade = 1.0 - smoothstep(uSpan * 0.35, uSpan * 0.495, edgeDist);
+  float nearFade = smoothstep(0.42, 1.25, viewDist);
+  float farFade = 1.0 - smoothstep(13.5, 29.0, viewDist);
+  float windVis = clamp(0.84 + uWindSpeed * 0.22 + uWindGust * 0.48, 0.76, 1.62);
 
-  float baseOpacity = mix(mix(0.70, 0.95, aSeed.y), 0.34, isCloseBokeh);
-  vAlpha = boxFade * nearFade * farFade * mix(0.48, 1.0, plumeMask) * baseOpacity * windVis;
+  float baseOpacity = mix(mix(0.76, 0.96, aSeed.y), 0.36, isCloseBokeh);
+  vAlpha = clamp(boxFade * nearFade * farFade * mix(0.42, 1.0, plumeMask) * baseOpacity * windVis, 0.0, 1.0);
 
   vec3 viewDir = normalize(worldPos - cameraPosition);
   float backScatter = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
-  vSunDot = clamp(backScatter * 0.72 + sunSlopeLit * 0.42, 0.0, 1.0);
+  vSunDot = clamp(backScatter * 0.78 + sunSlopeLit * 0.40, 0.0, 1.0);
 
-  // Subtle tumbling quartz sparkle
-  float tumble = sin(uTime * (7.5 + aSeed.w * 6.5) + aSeed.z * 53.0);
-  vGlint = smoothstep(0.84, 0.99, tumble) * smoothstep(0.18, 0.92, backScatter) * sunSlopeLit * (1.0 - isCloseBokeh);
+  float tumble = sin(uTime * (8.5 + aSeed.w * 7.5) + aSeed.z * 53.0);
+  vGlint = smoothstep(0.82, 0.99, tumble) * smoothstep(0.14, 0.92, backScatter) * sunSlopeLit * (1.0 - isCloseBokeh);
 
-  float nearDefocus = 1.0 - smoothstep(1.1, 3.0, viewDist);
-  vSoftness = clamp(nearDefocus * 0.42 + isCloseBokeh * 0.48, 0.0, 1.0);
+  float nearDefocus = 1.0 - smoothstep(1.1, 3.2, viewDist);
+  vSoftness = clamp(nearDefocus * 0.40 + isCloseBokeh * 0.52, 0.0, 1.0);
 
-  float basePx = mix(mix(16.0, 31.0, sizeRank), 40.0, isCloseBokeh) * (0.90 + uWindGust * 0.22);
-  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.72), 2.4, mix(6.8, 9.6, isCloseBokeh));
+  float basePx = mix(mix(22.0, 44.0, sizeRank), 56.0, isCloseBokeh) * (0.94 + uWindGust * 0.28);
+  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.72), 3.0, mix(13.5, 19.0, isCloseBokeh));
 }
 `;
 
@@ -1286,24 +1309,125 @@ in float vAlpha;
 in float vSunDot;
 in float vGlint;
 in float vSoftness;
+in vec2 vStreakDir;
+in float vStreakLen;
 out vec4 fragColor;
 
 void main() {
-  // Crisp round floating sand dot with gentle dusk bokeh edge
+  // Rotate gl_PointCoord onto live screen-space wind direction for tapered motion-blurred sand grains
+  vec2 p = gl_PointCoord - 0.5;
+  vec2 perp = vec2(-vStreakDir.y, vStreakDir.x);
+  float along = dot(p, vStreakDir);
+  float across = dot(p, perp);
+
+  // Slightly thicker bright leading head tapering smoothly into a downwind tail
+  float stretch = mix(1.0, 0.28, vStreakLen);
+  float widthScale = mix(1.85, 4.4, vStreakLen) * (1.0 - smoothstep(-0.35, 0.35, -along) * 0.35);
+  float sx = along * stretch;
+  float sy = across * widthScale;
+  float d2 = (sx * sx + sy * sy) * 4.2;
+  if (d2 > 1.0) discard;
+
+  float sharpness = mix(3.4, 1.75, vSoftness);
+  float headTail = smoothstep(-0.48, 0.12, along) * 0.65 + 0.35;
+  float alpha = exp(-d2 * sharpness) * (1.0 - smoothstep(0.55, 1.0, d2)) * headTail;
+
+  vec3 shadowDot = vec3(0.76, 0.56, 0.36);
+  vec3 litDot = vec3(0.98, 0.80, 0.54);
+  vec3 glintCol = vec3(1.0, 0.91, 0.74);
+  vec3 col = mix(shadowDot, litDot, smoothstep(0.06, 0.84, vSunDot));
+  col = mix(col, glintCol, vGlint * 0.45);
+
+  fragColor = vec4(col, alpha * vAlpha * 0.56);
+}
+`;
+
+export const DUST_MOTE_VERTEX_SHADER = /* glsl */ `
+precision highp float;
+
+in vec4 aSeed; // x, z = wrapped world seed [0..1], y = altitude seed, w = size/twinkle phase
+
+uniform float uTime;
+uniform vec2 uCamXZ;
+uniform float uSpan;
+uniform float uPixelRatio;
+uniform vec3 uSunDir;
+uniform vec2 uWindDir;
+uniform vec2 uWindOffset;
+uniform float uWindSpeed;
+uniform float uWindGust;
+
+out float vAlpha;
+out float vSunDot;
+out float vSoftness;
+
+${DESERT_NOISE_GLSL}
+
+void main() {
+  vec2 liveWDir = normalize(uWindDir + vec2(0.0001));
+  vec2 perpDir = vec2(-liveWDir.y, liveWDir.x);
+
+  // Fine drifting dust motes swirling gently in the dusk breeze
+  float driftSpeed = mix(1.6, 4.2, aSeed.y);
+  float eddyA = sin(uTime * (0.5 + aSeed.w * 0.7) + aSeed.x * 29.1) * (0.65 + aSeed.y * 1.15);
+  float eddyB = cos(uTime * (0.38 + aSeed.y * 0.55) + aSeed.z * 23.7) * 0.58;
+  vec2 rawPos = aSeed.xz * uSpan + uWindOffset * driftSpeed + perpDir * eddyA + liveWDir * eddyB;
+
+  vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
+  vec2 worldXZ = uCamXZ + rel;
+
+  float groundY = sampleDesertHeight(worldXZ);
+  float floatWave = sin(uTime * (0.55 + aSeed.y * 0.85) + aSeed.w * 19.3) * (0.28 + uWindGust * 0.22);
+  float heightAbove = 0.14 + pow(aSeed.y, 1.12) * 4.8 + floatWave;
+
+  vec3 worldPos = vec3(worldXZ.x, groundY + heightAbove, worldXZ.y);
+  vec4 clipCur = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+  gl_Position = clipCur;
+
+  float viewDist = length(worldPos - cameraPosition);
+  float edgeDist = max(abs(rel.x), abs(rel.y));
+  float boxFade = 1.0 - smoothstep(uSpan * 0.34, uSpan * 0.495, edgeDist);
+  float nearFade = smoothstep(0.65, 1.85, viewDist);
+  float farFade = 1.0 - smoothstep(16.0, 32.0, viewDist);
+
+  float pulse = 0.60 + 0.40 * sin(uTime * (1.1 + aSeed.w * 1.7) + aSeed.x * 41.0 + aSeed.z * 17.0);
+  float windVis = clamp(0.75 + uWindSpeed * 0.14 + uWindGust * 0.22, 0.65, 1.25);
+  vAlpha = clamp(boxFade * nearFade * farFade * pulse * mix(0.24, 0.56, aSeed.w) * windVis, 0.0, 0.68);
+
+  vec3 viewDir = normalize(worldPos - cameraPosition);
+  float forwardScatter = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
+  vSunDot = smoothstep(0.0, 1.0, forwardScatter);
+
+  float nearBokeh = 1.0 - smoothstep(1.2, 3.6, viewDist);
+  vSoftness = clamp(0.25 + nearBokeh * 0.45, 0.0, 1.0);
+
+  float basePx = mix(6.5, 18.0, pow(aSeed.w, 1.45)) * (0.95 + uWindGust * 0.14);
+  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.85), 1.4, 4.6);
+}
+`;
+
+export const DUST_MOTE_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in float vAlpha;
+in float vSunDot;
+in float vSoftness;
+out vec4 fragColor;
+
+void main() {
   vec2 p = gl_PointCoord - 0.5;
   float d2 = dot(p, p) * 4.0;
   if (d2 > 1.0) discard;
 
-  float sharpness = mix(3.2, 1.65, vSoftness);
+  // Soft natural translucent sunlit sand-dust haze (no dark specks or white blobs)
+  float sharpness = mix(2.8, 1.75, vSoftness);
   float alpha = exp(-d2 * sharpness) * (1.0 - smoothstep(0.55, 1.0, d2));
 
-  vec3 shadowDot = vec3(0.46, 0.30, 0.30);
-  vec3 litDot = vec3(0.98, 0.72, 0.42);
-  vec3 glintCol = vec3(1.0, 0.92, 0.72);
-  vec3 col = mix(shadowDot, litDot, smoothstep(0.06, 0.85, vSunDot));
-  col = mix(col, glintCol, vGlint * 0.92);
+  vec3 coolMote = vec3(0.78, 0.58, 0.42);
+  vec3 warmMote = vec3(0.97, 0.79, 0.56);
+  vec3 col = mix(coolMote, warmMote, smoothstep(0.08, 0.88, vSunDot));
 
-  fragColor = vec4(col, alpha * vAlpha);
+  fragColor = vec4(col, alpha * vAlpha * 0.52);
 }
 `;
 
@@ -1423,13 +1547,13 @@ void main() {
 
   float alpha = exp(-d2 * 3.0) * (1.0 - smoothstep(0.55, 1.0, d2));
 
-  vec3 shadowSand = vec3(0.42, 0.26, 0.26);
-  vec3 warmSand = vec3(0.95, 0.66, 0.36);
-  vec3 glintCol = vec3(1.0, 0.90, 0.68);
+  vec3 shadowSand = vec3(0.74, 0.54, 0.36);
+  vec3 warmSand = vec3(0.96, 0.76, 0.48);
+  vec3 glintCol = vec3(1.0, 0.90, 0.72);
   vec3 col = mix(shadowSand, warmSand, smoothstep(0.08, 0.85, vSunDot));
-  col = mix(col, glintCol, vGlint * 0.88);
+  col = mix(col, glintCol, vGlint * 0.55);
 
-  fragColor = vec4(col, alpha * vAlpha);
+  fragColor = vec4(col, alpha * vAlpha * 0.65);
 }
 `;
 

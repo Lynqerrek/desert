@@ -14,7 +14,7 @@ const _baseLen = Math.hypot(WIND_DIR.x, WIND_DIR.z);
 const _baseAngle = Math.atan2(WIND_DIR.z / _baseLen, WIND_DIR.x / _baseLen);
 
 /**
- * Cohesive, organic dusk wind model shared across cape physics, footprint sand drift,
+ * Cohesive, organic dusk wind model shared across footprint sand drift,
  * footstep dust/grains, ambient spindrift streaks, and procedural wind audio.
  *
  * Meanders gently around the prevailing dune-forming wind direction (+/-14 deg)
