@@ -1,22 +1,17 @@
 /**
- * Deterministic mathematical dune heightfield shared between CPU
- * (camera terrain following / collision) and GPU (GLSL vertex & fragment shaders).
- *
- * Uses Dave Hoskins' trig-free hash for driver-consistent precision across
- * huge world coordinates, combined with wind-direction asymmetric steepening
- * so dunes form authentic sweeping windward flanks and crisp leeward slip-faces.
+ * Exact Version 1 dramatic, wild, sweeping dune heightfield with one precision fix:
+ * the mathematical zero-width cusp epsilon (0.0028) is expanded gently with distance
+ * so ridges stay razor-sculpted and towering while eliminating sawtooth triangle teeth
+ * along foreground crests and distant horizons.
  */
 
 export const SUN_DIRECTION = {
-  // Low grazing dusk sun just above the horizon (~7.2 degrees elevation)
   x: -0.78,
   y: 0.126,
   z: -0.613,
 } as const;
 
 export const WIND_DIR = {
-  // Prevailing wind sweeping roughly diagonally across the sun angle
-  // so every dune crest splits sharply into warm sunlit slope & cool shadowed slip-face
   x: 0.86,
   z: 0.51,
 } as const;
@@ -31,6 +26,11 @@ function clamp(x: number, minVal: number, maxVal: number): number {
 
 function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
 }
 
 export function hash12(px: number, py: number): number {
@@ -50,7 +50,6 @@ export function valueNoise(x: number, y: number): number {
   const fx = x - ix;
   const fy = y - iy;
 
-  // Quintic Hermite curve for C2-continuous normals (no faceted creases)
   const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
   const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
 
@@ -66,9 +65,12 @@ function snoise(x: number, y: number): number {
   return valueNoise(x, y) * 2.0 - 1.0;
 }
 
-function duneRidge(v: number, sharpness: number): number {
-  const a = Math.abs(v);
-  const smoothAbs = Math.sqrt(a * a + 0.0028) - Math.sqrt(0.0028);
+/**
+ * Preserves Version 1's iconic sharp ridge shape while preventing
+ * sub-triangle zero-width cusps from aliasing into shark-tooth pyramids.
+ */
+function duneRidge(v: number, sharpness: number, cuspEps: number): number {
+  const smoothAbs = Math.sqrt(v * v + cuspEps * cuspEps) - cuspEps;
   const r = clamp(1.0 - smoothAbs, 0.0001, 1.0);
   return Math.pow(r, sharpness);
 }
@@ -76,15 +78,22 @@ function duneRidge(v: number, sharpness: number): number {
 const R_C = 0.8;
 const R_S = 0.6;
 
-/**
- * Exact Version 1 wild, sharp, sculptural world-space desert elevation (meters).
- */
-export function getDesertHeight(wx: number, wz: number): number {
-  // Large-scale regional envelope so dune height waxes & wanes across kilometers
+export function getDesertHeight(wx: number, wz: number, dist = 0): number {
+  // Smooth cusp epsilon scales proportionally with the continuous grid cell width:
+  // razor-sculpted crests in the foreground, zero shark-tooth pyramids on midground & horizon!
+  const cuspNear = smoothstep(15.0, 260.0, dist);
+  const cuspFar = smoothstep(120.0, 720.0, dist);
+  const primaryEps = mix(0.085, 0.34, cuspNear) + 0.24 * cuspFar;
+  const secondaryEps = mix(0.13, 0.42, cuspNear);
+  const megaEps = mix(0.09, 0.26, cuspFar);
+
+  // Gently relax ultra-fine tertiary/hummock noise only where triangles exceed wavelength
+  const fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
+  const secFade = 1.0 - smoothstep(150.0, 480.0, dist);
+
   const basinRaw = valueNoise(wx * 0.00105 + 11.4, wz * 0.00105 - 7.3);
   const basinMod = 0.62 + 0.72 * basinRaw;
 
-  // Low-frequency domain warp curving straight ridges into sweeping S-arcs
   const warpX =
     snoise(wx * 0.0026 + 4.1, wz * 0.0026 + 9.2) * 58.0 +
     snoise(wx * 0.0068 - 3.7, wz * 0.0068 + 2.4) * 18.0;
@@ -95,55 +104,35 @@ export function getDesertHeight(wx: number, wz: number): number {
   const px = wx + warpX;
   const pz = wz + warpZ;
 
-  // Rotate coordinates into wind-aligned frame
   const u = px * WIND_DIR.x + pz * WIND_DIR.z;
   const v = -px * WIND_DIR.z + pz * WIND_DIR.x;
 
-  // Mega erg dune swells (wavelength ~520m)
   const megaRaw = snoise(px * 0.0021 + 2.2, pz * 0.0021 - 4.7);
-  const megaHeight = duneRidge(megaRaw, 1.35) * 26.0 * basinMod;
+  const megaHeight = duneRidge(megaRaw, 1.35, megaEps) * 26.0 * basinMod;
 
-  // Asymmetric wind-skewed primary dune ridges
   const primaryPhase = snoise(u * 0.0076 + 1.3, v * 0.0038 - 2.1);
   const skewShift = primaryPhase * 28.0;
   const pWarp = snoise(px * 0.0044, pz * 0.0044) * 2.2;
   const primaryWave = Math.sin((u + skewShift) * 0.044 + pWarp);
   const primarySkewed = Math.sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
-  const primaryCrest = duneRidge(primarySkewed, 1.32);
+  const primaryCrest = duneRidge(primarySkewed, 1.32, primaryEps);
 
-  // Secondary cross-ridge / barchan horn ridges
   const su = px * R_C - pz * R_S;
   const sv = px * R_S + pz * R_C;
   const secondaryRaw = snoise(su * 0.0115 + 17.3, sv * 0.0078 - 11.1);
   const secondaryWave = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1);
   const secondarySkew = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1 - 0.34 * secondaryWave);
-  const secondaryCrest = duneRidge(secondarySkew, 1.48);
+  const secondaryCrest = duneRidge(secondarySkew, 1.48, secondaryEps);
 
-  // Tertiary wind-carved scoops & sinuous shoulders
-  const tertiary = duneRidge(snoise(su * 0.026 - 5.2, sv * 0.026 + 8.4), 1.55);
-
-  // Fine gentle sand hummocks
-  const hummock = snoise(wx * 0.055 + 3.1, wz * 0.055 - 1.7) * 0.42;
+  const tertiary = duneRidge(snoise(su * 0.026 - 5.2, sv * 0.026 + 8.4), 1.55, 0.14);
+  const hummock = snoise(wx * 0.055 + 3.1, wz * 0.055 - 1.7) * 0.42 * fineFade;
 
   const ridgeMod = 0.58 + 0.56 * valueNoise(wx * 0.0052 - 14.0, wz * 0.0052 + 6.5);
   const primaryH = primaryCrest * 13.5 * ridgeMod * basinMod;
-  const secondaryH = secondaryCrest * 4.2 * (0.45 + 0.55 * basinRaw);
-  const tertiaryH = tertiary * 1.95 * (0.5 + 0.5 * ridgeMod);
+  const secondaryH = secondaryCrest * 4.2 * (0.45 + 0.55 * basinRaw) * secFade;
+  const tertiaryH = tertiary * 1.95 * (0.5 + 0.5 * ridgeMod) * fineFade;
 
   return megaHeight + primaryH + secondaryH + tertiaryH + hummock;
-}
-
-export function getDesertNormal(wx: number, wz: number): [number, number, number] {
-  const eps = 0.5;
-  const hL = getDesertHeight(wx - eps, wz);
-  const hR = getDesertHeight(wx + eps, wz);
-  const hD = getDesertHeight(wx, wz - eps);
-  const hU = getDesertHeight(wx, wz + eps);
-  const nx = hL - hR;
-  const ny = 2.0 * eps;
-  const nz = hD - hU;
-  const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0;
-  return [nx / len, ny / len, nz / len];
 }
 
 export const DESERT_NOISE_GLSL = /* glsl */ `
@@ -173,14 +162,22 @@ float dSnoise(vec2 p) {
   return dValueNoise(p) * 2.0 - 1.0;
 }
 
-float dRidge(float v, float sharpness) {
-  float a = abs(v);
-  float smoothAbs = sqrt(a * a + 0.0028) - sqrt(0.0028);
+float dRidge(float v, float sharpness, float cuspEps) {
+  float smoothAbs = sqrt(v * v + cuspEps * cuspEps) - cuspEps;
   float r = clamp(1.0 - smoothAbs, 0.0001, 1.0);
   return pow(r, sharpness);
 }
 
-float sampleDesertHeight(vec2 w) {
+float sampleDesertHeightDist(vec2 w, float dist) {
+  float cuspNear = smoothstep(15.0, 260.0, dist);
+  float cuspFar = smoothstep(120.0, 720.0, dist);
+  float primaryEps = mix(0.085, 0.34, cuspNear) + 0.24 * cuspFar;
+  float secondaryEps = mix(0.13, 0.42, cuspNear);
+  float megaEps = mix(0.09, 0.26, cuspFar);
+
+  float fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
+  float secFade = 1.0 - smoothstep(150.0, 480.0, dist);
+
   float basinRaw = dValueNoise(w * 0.00105 + vec2(11.4, -7.3));
   float basinMod = 0.62 + 0.72 * basinRaw;
 
@@ -197,30 +194,34 @@ float sampleDesertHeight(vec2 w) {
   float v = dot(p, WIND_PERP);
 
   float megaRaw = dSnoise(p * 0.0021 + vec2(2.2, -4.7));
-  float megaHeight = dRidge(megaRaw, 1.35) * 26.0 * basinMod;
+  float megaHeight = dRidge(megaRaw, 1.35, megaEps) * 26.0 * basinMod;
 
   float primaryPhase = dSnoise(vec2(u * 0.0076 + 1.3, v * 0.0038 - 2.1));
   float skewShift = primaryPhase * 28.0;
   float pWarp = dSnoise(p * 0.0044) * 2.2;
   float primaryWave = sin((u + skewShift) * 0.044 + pWarp);
   float primarySkewed = sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
-  float primaryCrest = dRidge(primarySkewed, 1.32);
+  float primaryCrest = dRidge(primarySkewed, 1.32, primaryEps);
 
   vec2 s = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
   float secondaryRaw = dSnoise(vec2(s.x * 0.0115 + 17.3, s.y * 0.0078 - 11.1));
   float sArg = (u * 0.072 - v * 0.021) + secondaryRaw * 3.1;
   float secondaryWave = sin(sArg);
   float secondarySkew = sin(sArg - 0.34 * secondaryWave);
-  float secondaryCrest = dRidge(secondarySkew, 1.48);
+  float secondaryCrest = dRidge(secondarySkew, 1.48, secondaryEps);
 
-  float tertiary = dRidge(dSnoise(s * 0.026 + vec2(-5.2, 8.4)), 1.55);
-  float hummock = dSnoise(w * 0.055 + vec2(3.1, -1.7)) * 0.42;
+  float tertiary = dRidge(dSnoise(s * 0.026 + vec2(-5.2, 8.4)), 1.55, 0.14);
+  float hummock = dSnoise(w * 0.055 + vec2(3.1, -1.7)) * 0.42 * fineFade;
 
   float ridgeMod = 0.58 + 0.56 * dValueNoise(w * 0.0052 + vec2(-14.0, 6.5));
   float primaryH = primaryCrest * 13.5 * ridgeMod * basinMod;
-  float secondaryH = secondaryCrest * 4.2 * (0.45 + 0.55 * basinRaw);
-  float tertiaryH = tertiary * 1.95 * (0.5 + 0.5 * ridgeMod);
+  float secondaryH = secondaryCrest * 4.2 * (0.45 + 0.55 * basinRaw) * secFade;
+  float tertiaryH = tertiary * 1.95 * (0.5 + 0.5 * ridgeMod) * fineFade;
 
   return megaHeight + primaryH + secondaryH + tertiaryH + hummock;
+}
+
+float sampleDesertHeight(vec2 w) {
+  return sampleDesertHeightDist(w, 0.0);
 }
 `;

@@ -1,9 +1,5 @@
 import { DESERT_NOISE_GLSL } from './desertNoise';
 
-/**
- * Shared physical dusk atmospheric scattering shader block (GLSL ES 3.00).
- * Exact Version 1 palette and contrast with fixed smoothstep/pow guards.
- */
 const DUSK_ATMOSPHERE_GLSL = /* glsl */ `
 uniform vec3 uSunDir;
 
@@ -184,8 +180,9 @@ void main() {
 `;
 
 /**
- * Single continuous unified terrain vertex shader (NO LOD rings, NO cracks, NO popping).
- * Evaluates exact full-detail Version 1 desert heightfield everywhere.
+ * Wind-aligned unified continuous infinite desert mesh vertex shader.
+ * Aligning the grid's rows closely with the prevailing dune direction prevents
+ * diagonal sawtooth triangle teeth across sweeping crests.
  */
 export const TERRAIN_VERTEX_SHADER = /* glsl */ `
 precision highp float;
@@ -198,8 +195,14 @@ out float vCamDist;
 ${DESERT_NOISE_GLSL}
 
 void main() {
-  vec2 worldXZ = position.xz + uTerrainOffset;
-  float h = sampleDesertHeight(worldXZ);
+  // Rotate local grid frame so primary ridges run parallel to grid rows (eliminating shark teeth)
+  vec2 alignedLocal = vec2(
+    position.x * WIND_DIR.x - position.z * WIND_DIR.y,
+    position.x * WIND_DIR.y + position.z * WIND_DIR.x
+  );
+  vec2 worldXZ = alignedLocal + uTerrainOffset;
+  float approxDist = length(alignedLocal);
+  float h = sampleDesertHeightDist(worldXZ, approxDist);
 
   vec3 worldPos = vec3(worldXZ.x, h, worldXZ.y);
   vWorldPos = worldPos;
@@ -210,9 +213,20 @@ void main() {
 `;
 
 /**
- * Exact Version 1 high-resolution non-repeating desert fragment shader
- * with pure worldXZ stochastic sampling (zero height-coupled wave rings),
- * uniform-control-flow derivatives, and GLSL ES 3.00 NaN/smoothstep guards.
+ * Full-PBR + Stacked Parallax Depth infinite desert fragment shader (GLSL ES 3.00).
+ *
+ * Keeps the exact beloved Version 1 dune silhouette, colors, and sand texture style,
+ * upgraded with:
+ * 1. Multi-layer Parallax Offset Mapping across 3 stacked sand strata:
+ *    - Deep base stratum: secondary coarse sand waves (deepest parallax shift)
+ *    - Mid stacked ripple sheet: sharp asymmetric wind ripples (mid parallax shift + self-shadowing)
+ *    - Top silica grain & micro-dust film: crisp quartz grains & glints floating atop crests
+ * 2. Physically Based Sand BRDF:
+ *    - Per-texel Roughness map (smoother wind-packed crests vs rougher porous troughs)
+ *    - Dielectric F0=0.04 Cook-Torrance GGX specular + dusk sky Fresnel sheen
+ *    - Energy-conserving Oren-Nayar powdery diffuse reflectance
+ *    - Micro-ripple self-shadowing from the low grazing dusk sun
+ * 3. Distance-matched cusp epsilon in `evalMacroNormal` matching the vertex shader identically.
  */
 export const TERRAIN_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
@@ -229,6 +243,8 @@ out vec4 fragColor;
 
 ${DESERT_NOISE_GLSL}
 ${DUSK_ATMOSPHERE_GLSL}
+
+const float PI = 3.14159265359;
 
 vec2 hash22(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -340,14 +356,15 @@ vec3 sampleStochasticColorMap(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {
 }
 
 vec3 evalMacroNormal(vec2 w, float dist) {
-  float eps = clamp(0.18 + dist * 0.0028, 0.18, 2.2);
-  float hL = sampleDesertHeight(w - vec2(eps, 0.0));
-  float hR = sampleDesertHeight(w + vec2(eps, 0.0));
-  float hD = sampleDesertHeight(w - vec2(0.0, eps));
-  float hU = sampleDesertHeight(w + vec2(0.0, eps));
+  float eps = clamp(0.24 + dist * 0.0042, 0.24, 3.6);
+  float hL = sampleDesertHeightDist(w - vec2(eps, 0.0), dist);
+  float hR = sampleDesertHeightDist(w + vec2(eps, 0.0), dist);
+  float hD = sampleDesertHeightDist(w - vec2(0.0, eps), dist);
+  float hU = sampleDesertHeightDist(w + vec2(0.0, eps), dist);
   return normalize(vec3(hL - hR, 2.0 * eps, hD - hU));
 }
 
+// Energy-conserving Oren-Nayar diffuse BRDF for powdery quartz sand
 float orenNayarDiffuse(vec3 N, vec3 L, vec3 V, float roughness) {
   float s2 = roughness * roughness;
   float A = 1.0 - 0.5 * (s2 / (s2 + 0.33));
@@ -371,6 +388,26 @@ float orenNayarDiffuse(vec3 N, vec3 L, vec3 V, float roughness) {
   return NdotL * (A + B * cosPhi * sin(alpha) * tan(beta));
 }
 
+// True PBR Cook-Torrance GGX specular lobe (dielectric F0 = 0.04 for quartz sand)
+float distributionGGX(float NdotH, float roughness) {
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * denom * denom, 0.0001);
+}
+
+float geometrySmithGGX(float NdotV, float NdotL, float roughness) {
+  float r = roughness + 1.0;
+  float k = (r * r) / 8.0;
+  float gV = NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+  float gL = NdotL / max(NdotL * (1.0 - k) + k, 0.0001);
+  return gV * gL;
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+  return F0 + (1.0 - F0) * pow(max(1.0 - cosTheta, 0.0001), 5.0);
+}
+
 void main() {
   vec2 worldXZ = vWorldPos.xz;
   float dist = vCamDist;
@@ -378,22 +415,25 @@ void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  // 1. Crisp analytical world-space macro dune normal
+  // 1. Crisp distance-matched analytical macro normal
   vec3 macroN = evalMacroNormal(worldXZ, dist);
   float slopeMag = length(macroN.xz);
 
-  // Leeward avalanche slip-face detection
+  // Leeward avalanche slip-face mask
   float leewardFactor = dot(normalize(macroN.xz + vec2(0.0001)), WIND_DIR);
   float slipFaceMask = smoothstep(0.18, 0.44, slopeMag) * smoothstep(0.15, 0.72, leewardFactor);
 
-  // 2. Non-repeating wind-aligned UV coordinates (pure worldXZ, zero height-coupled warp)
-  float flowWarp = dSnoise(worldXZ * 0.011 + vec2(7.2, -3.9)) * 0.36 +
-                   dSnoise(worldXZ * 0.032 - vec2(4.1, 6.8)) * 0.14;
+  // 2. Pure world-space wind-aligned sand coordinates with bounded gentle meander
+  // (Additive offset never multiplies world position magnitude -> zero stretching anywhere!)
+  vec2 flowOffset = vec2(
+    dSnoise(worldXZ * 0.018 + vec2(7.2, -3.9)) * 0.42 +
+      dSnoise(worldXZ * 0.045 - vec2(4.1, 6.8)) * 0.14,
+    dSnoise(worldXZ * 0.014 - vec2(2.7, 5.4)) * 0.30
+  );
   vec2 windBase = vec2(dot(worldXZ, WIND_DIR), dot(worldXZ, WIND_PERP));
-  mat2 flowMat = rot2(flowWarp * 0.42);
-  mat2 flowInv = rot2(-flowWarp * 0.42);
-  vec2 warpedWindUV = flowMat * windBase;
+  vec2 warpedWindUV = windBase + flowOffset;
 
+  // Precompute all UV derivatives in uniform control flow (GLSL ES 3.00 compliance)
   vec2 dWindX = dFdx(warpedWindUV);
   vec2 dWindY = dFdy(warpedWindUV);
   vec2 dWorldX = dFdx(worldXZ);
@@ -403,62 +443,127 @@ void main() {
   float secondaryRippleFade = (1.0 - smoothstep(65.0, 380.0, dist)) * (1.0 - slipFaceMask * 0.72);
   float grainFade = 1.0 - smoothstep(7.0, 52.0, dist);
   float macroColorFade = 1.0 - smoothstep(90.0, 620.0, dist);
+  float parallaxFade = 1.0 - smoothstep(10.0, 75.0, dist);
 
   float ripplePatch = smoothstep(0.22, 0.78, dValueNoise(worldXZ * 0.019 + vec2(12.3, -8.7)));
 
-  // 3. Stochastic non-repeating high-res ripple & grain normal lookups
+  // View & sun rays projected onto the local wind/world plane (clamped to prevent grazing smear)
+  float viewSlopeClamp = max(abs(dot(V, macroN)), 0.45);
+  vec2 viewWindRaw = vec2(dot(V.xz, WIND_DIR), dot(V.xz, WIND_PERP)) / viewSlopeClamp;
+  vec2 viewWindDir = viewWindRaw / max(length(viewWindRaw) / 1.5, 1.0);
+  vec2 viewWorldRaw = V.xz / viewSlopeClamp;
+  vec2 viewWorldDir = viewWorldRaw / max(length(viewWorldRaw) / 1.5, 1.0);
+  vec2 sunWindDir = vec2(dot(L.xz, WIND_DIR), dot(L.xz, WIND_PERP));
+
+  // 3. THREE-LAYER STACKED PARALLAX SAND TEXTURES (depth without extra 3D geometry!)
   vec2 nAccumXZ = vec2(0.0);
   float rippleHeight = 0.5;
+  float secondaryHeight = 0.5;
   float mineralMask = 0.0;
   float sparkleFacet = 0.0;
   float crestMicroMask = 0.0;
+  float microSelfShadow = 1.0;
 
+  // --- Layer 1 (Deepest stratum): Coarser secondary sand waves ---
+  vec2 secUV = warpedWindUV * 0.072;
   if (secondaryRippleFade > 0.005) {
-    vec4 sr = sampleStochasticNormalMap(
+    // Deepest parallax offset lets primary ripples stack visibly over this stratum
+    vec4 srProbe = sampleStochasticNormalMap(
       uSecondaryRippleMap,
-      warpedWindUV * 0.072,
+      secUV,
       dWindX * 0.072,
       dWindY * 0.072,
       0.34,
       0.28
     );
-    vec2 srWind = flowInv * sr.rg;
-    vec2 srWorld = srWind.x * WIND_DIR + srWind.y * WIND_PERP;
-    nAccumXZ += srWorld * (0.30 + 0.18 * (1.0 - ripplePatch)) * secondaryRippleFade;
-    mineralMask += sr.a * 0.55 * secondaryRippleFade;
+    vec2 srShift = -viewWindDir * ((0.5 - srProbe.b) * 0.026 * parallaxFade);
+    vec4 sr = sampleStochasticNormalMap(
+      uSecondaryRippleMap,
+      secUV + srShift,
+      dWindX * 0.072,
+      dWindY * 0.072,
+      0.34,
+      0.28
+    );
+    vec2 srWorld = sr.r * WIND_DIR + sr.g * WIND_PERP;
+    nAccumXZ += srWorld * (0.36 + 0.18 * (1.0 - ripplePatch)) * secondaryRippleFade;
+    mineralMask += sr.a * 0.58 * secondaryRippleFade;
+    secondaryHeight = sr.b;
     rippleHeight = mix(rippleHeight, sr.b, 0.35 * secondaryRippleFade);
   }
 
+  // --- Layer 2 (Middle stacked ripple sheet): Sharp primary wind ripples with micro-parallax & self-shadow ---
+  vec2 priUV = warpedWindUV * 0.145;
+  float priCrestHeight = 0.5;
   if (primaryRippleFade > 0.005) {
-    vec4 pr = sampleStochasticNormalMap(
+    // First parallax step probes crest height to offset view coordinate (stacked 2.5D relief)
+    vec4 prProbe = sampleStochasticNormalMap(
       uPrimaryRippleMap,
-      warpedWindUV * 0.145,
+      priUV,
       dWindX * 0.145,
       dWindY * 0.145,
       0.24,
       0.24
     );
-    vec2 prWind = flowInv * pr.rg;
-    vec2 prWorld = prWind.x * WIND_DIR + prWind.y * WIND_PERP;
-    nAccumXZ += prWorld * (0.62 + 0.24 * ripplePatch) * primaryRippleFade;
+    vec2 prShift = -viewWindDir * ((0.62 - prProbe.b) * 0.018 * parallaxFade);
+    vec2 priShiftedUV = priUV + prShift;
+    vec4 pr = sampleStochasticNormalMap(
+      uPrimaryRippleMap,
+      priShiftedUV,
+      dWindX * 0.145,
+      dWindY * 0.145,
+      0.24,
+      0.24
+    );
+    priCrestHeight = pr.b;
+
+    // Micro-shadow cast by each ripple crest onto the trough and deeper stratum behind it
+    float sunOcc = 0.0;
+    if (parallaxFade > 0.02) {
+      vec4 prLit = sampleStochasticNormalMap(
+        uPrimaryRippleMap,
+        priShiftedUV + sunWindDir * 0.022,
+        dWindX * 0.145,
+        dWindY * 0.145,
+        0.24,
+        0.24
+      );
+      sunOcc = clamp((prLit.b - pr.b) * 2.55, 0.0, 1.0);
+      // Soft contact shadow cast by upper primary sheet onto lower secondary valleys
+      float layerCast = clamp((0.55 - secondaryHeight) * 0.75 + 0.35, 0.0, 1.0);
+      microSelfShadow = 1.0 - sunOcc * (0.42 + 0.16 * layerCast) * primaryRippleFade * parallaxFade;
+    }
+
+    // Weight primary layer strongly on crests so it visually stacks atop the coarser base stratum
+    float layerStackWeight = mix(0.72, 1.14, smoothstep(0.28, 0.82, pr.b));
+    vec2 prWorld = pr.r * WIND_DIR + pr.g * WIND_PERP;
+    nAccumXZ += prWorld * (0.72 + 0.24 * ripplePatch) * primaryRippleFade * layerStackWeight;
     crestMicroMask = pr.a * primaryRippleFade;
-    rippleHeight = mix(rippleHeight, pr.b, 0.65 * primaryRippleFade);
+    rippleHeight = mix(rippleHeight, pr.b, 0.74 * primaryRippleFade);
   }
 
+  // --- Layer 3 (Top stacked silica film): Ultra-fine crisp quartz grains sitting above ripple crests ---
+  float grainHeight = 0.5;
   if (grainFade > 0.005) {
+    // Raised crests protrude toward the viewer (+viewWorldDir when rippleHeight > 0.5)
+    vec2 grainShift = viewWorldDir * ((rippleHeight - 0.5) * 0.010 * parallaxFade);
     vec4 gr = sampleStochasticNormalMap(
       uGrainDetailMap,
-      worldXZ * 0.68,
+      worldXZ * 0.68 + grainShift,
       dWorldX * 0.68,
       dWorldY * 0.68,
       3.14159,
       0.32
     );
-    nAccumXZ += gr.rg * 0.28 * grainFade;
+    // Grains nest slightly sharper along upper wind-blown crests
+    float topBoost = 0.85 + 0.42 * crestMicroMask;
+    nAccumXZ += gr.rg * 0.36 * grainFade * topBoost;
+    grainHeight = gr.b;
     sparkleFacet = gr.a * grainFade;
   }
 
-  vec3 N = normalize(vec3(macroN.x + nAccumXZ.x * 0.55, macroN.y, macroN.z + nAccumXZ.y * 0.55));
+  // Combine stacked normals cleanly with macro dune normal for sculpted 2.5D PBR depth
+  vec3 N = normalize(vec3(macroN.x + nAccumXZ.x * 0.68, macroN.y, macroN.z + nAccumXZ.y * 0.68));
 
   // 4. Non-repeating regional + micro mineral albedo palette (linear space)
   float macroTintA = dValueNoise(worldXZ * 0.0028 + vec2(3.1, -9.4));
@@ -474,69 +579,105 @@ void main() {
   baseAlbedo = mix(baseAlbedo, boneOchre, smoothstep(0.55, 0.92, macroTintB) * 0.42);
   baseAlbedo = mix(troughFerric, baseAlbedo, smoothstep(0.05, 0.52, altNorm * 0.65 + 0.35));
   baseAlbedo *= mix(1.0, 0.89, slipFaceMask * 0.75);
-  baseAlbedo = mix(baseAlbedo, baseAlbedo * vec3(0.76, 0.68, 0.64), mineralMask * 0.24);
-  baseAlbedo *= 1.0 + crestMicroMask * 0.06;
+  baseAlbedo = mix(baseAlbedo, baseAlbedo * vec3(0.72, 0.63, 0.59), mineralMask * 0.32);
+  // Subtle paler sunlit silica dust stacked onto upper ripple lips over darker lower valleys
+  float stackLipContrast = smoothstep(0.35, 0.88, priCrestHeight) * primaryRippleFade;
+  baseAlbedo *= 1.0 + crestMicroMask * 0.09 + stackLipContrast * 0.055;
 
   if (macroColorFade > 0.01) {
+    vec2 colShift = viewWorldDir * ((rippleHeight - 0.5) * 0.014 * parallaxFade);
     vec3 detailCol = sampleStochasticColorMap(
       uSandColorMap,
-      worldXZ * 0.29,
+      worldXZ * 0.29 + colShift,
       dWorldX * 0.29,
       dWorldY * 0.29
     );
-    vec3 grainMod = mix(vec3(1.0), detailCol * 1.18, 0.58 * macroColorFade);
+    vec3 grainMod = mix(vec3(1.0), detailCol * 1.18, 0.62 * macroColorFade);
     baseAlbedo *= grainMod;
   }
 
-  // 5. Dramatic Version 1 dusk lighting rig
-  float hSelf = vWorldPos.y;
-  float hStep1 = sampleDesertHeight(worldXZ + L.xz * 7.5);
-  float hStep2 = sampleDesertHeight(worldXZ + L.xz * 20.0);
-  float hStep3 = sampleDesertHeight(worldXZ + L.xz * 44.0);
-  float occ1 = (hStep1 - (hSelf + L.y * 7.5)) * 0.32;
-  float occ2 = (hStep2 - (hSelf + L.y * 20.0)) * 0.16;
-  float occ3 = (hStep3 - (hSelf + L.y * 44.0)) * 0.075;
-  float shadow = 1.0 - clamp(smoothstep(0.05, 0.95, max(max(occ1, occ2), occ3)), 0.0, 0.90);
+  // 5. True PBR Material Calibration (per-texel Roughness + dielectric F0 = 0.04)
+  // Smooth wind-packed ripple crests gleam slightly; rougher porous troughs scatter softly
+  float packedCrest = clamp(crestMicroMask * 0.6 + rippleHeight * 0.4, 0.0, 1.0);
+  float roughness = clamp(
+    mix(0.88, 0.60, packedCrest * 0.72 + slipFaceMask * 0.28) + (0.5 - grainHeight) * 0.12 + mineralMask * 0.08,
+    0.48,
+    0.96
+  );
+  vec3 F0 = vec3(0.042);
 
+  // Macro terrain self-shadowing matched cleanly to distance-filtered heights
+  float hSelf = vWorldPos.y + 0.20;
+  float hStep1 = sampleDesertHeightDist(worldXZ + L.xz * 7.5, dist);
+  float hStep2 = sampleDesertHeightDist(worldXZ + L.xz * 20.0, dist);
+  float hStep3 = sampleDesertHeightDist(worldXZ + L.xz * 44.0, dist);
+  float occ1 = (hStep1 - (hSelf + L.y * 7.5)) * 0.30;
+  float occ2 = (hStep2 - (hSelf + L.y * 20.0)) * 0.15;
+  float occ3 = (hStep3 - (hSelf + L.y * 44.0)) * 0.072;
+  float macroShadow = 1.0 - clamp(smoothstep(0.05, 0.96, max(max(occ1, occ2), occ3)), 0.0, 0.89);
+  float totalShadow = macroShadow * microSelfShadow;
+
+  // Stacked crevice AO darkens deep inter-ripple valleys for rich non-3D layered depth
   float hemiAO = clamp(0.66 + 0.34 * macroN.y * (0.65 + 0.35 * altNorm), 0.50, 1.0);
-  float microAO = mix(1.0, 0.78 + 0.26 * rippleHeight, primaryRippleFade * 0.74 + secondaryRippleFade * 0.32);
+  float stackedAO = mix(
+    1.0,
+    (0.72 + 0.32 * rippleHeight) * (0.86 + 0.16 * secondaryHeight) * (0.92 + 0.10 * grainHeight),
+    primaryRippleFade * 0.76 + secondaryRippleFade * 0.34
+  );
 
-  vec3 sunColor = vec3(2.60, 1.10, 0.44);
-  float diff = orenNayarDiffuse(N, L, V, 0.72);
-  vec3 directLight = sunColor * diff * shadow * microAO;
+  // Direct dusk sun light (energy-conserving Oren-Nayar diffuse + Cook-Torrance GGX specular)
+  vec3 H = normalize(L + V);
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  float NdotH = max(dot(N, H), 0.0);
+  float HdotV = max(dot(H, V), 0.0);
 
+  vec3 F = fresnelSchlick(HdotV, F0);
+  float D = distributionGGX(NdotH, roughness);
+  float G = geometrySmithGGX(NdotV, max(NdotL, 0.001), roughness);
+  vec3 ggxSpec = (D * G * F) / max(4.0 * NdotV * max(NdotL, 0.001), 0.001);
+
+  vec3 kD = vec3(1.0) - F;
+  vec3 sunColor = vec3(2.65, 1.12, 0.44);
+  float orenDiff = orenNayarDiffuse(N, L, V, roughness);
+
+  vec3 directDiffuse = baseAlbedo * kD * orenDiff * sunColor * totalShadow * stackedAO;
+  vec3 directSpec = ggxSpec * NdotL * sunColor * totalShadow * 1.18;
+
+  // Indirect dusk twilight IBL (cool indigo-mauve sky fill + warm sand bounce + grazing Fresnel sky sheen)
   float upSky = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
   float antiSunFacing = clamp(dot(N, -normalize(vec3(L.x, -0.35, L.z))) * 0.5 + 0.5, 0.0, 1.0);
-  vec3 skyFillZenith = vec3(0.095, 0.095, 0.195);
-  vec3 skyFillHorizon = vec3(0.24, 0.14, 0.185);
-  vec3 skyBounce = mix(skyFillHorizon, skyFillZenith, upSky);
-  vec3 sandBounce = vec3(0.14, 0.072, 0.058) * (1.0 - upSky) * 0.7;
-  vec3 ambientLight = (skyBounce * (0.72 + 0.35 * antiSunFacing) + sandBounce) * hemiAO * microAO;
+  vec3 skyFillZenith = vec3(0.098, 0.098, 0.202);
+  vec3 skyFillHorizon = vec3(0.245, 0.142, 0.188);
+  vec3 skyIrradiance = mix(skyFillHorizon, skyFillZenith, upSky);
+  vec3 sandBounce = vec3(0.145, 0.075, 0.060) * (1.0 - upSky) * 0.72;
+  vec3 ambientDiffuse = baseAlbedo * (skyIrradiance * (0.72 + 0.35 * antiSunFacing) + sandBounce) * hemiAO * stackedAO;
 
-  vec3 H = normalize(L + V);
-  float NdotH = max(dot(N, H), 0.0);
-  float NdotV = max(dot(N, V), 0.001);
-  float NdotL = max(dot(N, L), 0.0);
-  float fresnel = pow(max(1.0 - NdotV, 0.0001), 4.2);
-  float satinSpec = pow(max(NdotH, 0.0001), 14.0) * (0.04 + 0.22 * fresnel) * shadow * NdotL;
-  vec3 specLight = vec3(1.55, 0.78, 0.42) * satinSpec;
+  // Subtle grazing twilight sky reflection across individual ripple backs
+  vec3 R = reflect(-V, N);
+  vec3 envRefl = evalDuskSky(R, false);
+  vec3 Fenv = fresnelSchlick(NdotV, F0) * (1.0 - roughness * 0.72);
+  vec3 ambientSpec = envRefl * Fenv * hemiAO * (0.35 + 0.65 * stackedAO) * 0.42;
 
+  // Subsurface dusk crest rim scatter
   float backLight = pow(max(dot(V, -L), 0.0001), 3.6);
   float crestRim = pow(max(1.0 - NdotV, 0.0001), 2.8) * smoothstep(0.1, 0.85, N.y + 0.2);
-  vec3 crestScatter = vec3(1.25, 0.48, 0.20) * backLight * crestRim * (0.35 + 0.65 * shadow) * 0.35;
+  vec3 crestScatter = vec3(1.28, 0.49, 0.21) * backLight * crestRim * (0.35 + 0.65 * macroShadow) * 0.36;
 
-  float glintFade = (1.0 - smoothstep(4.0, 42.0, dist)) * shadow * smoothstep(0.02, 0.22, NdotL);
+  // Sparkling individual silica quartz crystal micro-glints atop ripple layers
+  float glintFade = (1.0 - smoothstep(4.0, 44.0, dist)) * totalShadow * smoothstep(0.02, 0.22, NdotL);
   if (glintFade > 0.005) {
     vec2 cellG = floor(worldXZ * 95.0);
     vec2 gHash = hash22(cellG + vec2(3.7, 11.1));
     vec3 microN = normalize(N + vec3(gHash.x - 0.5, 0.0, gHash.y - 0.5) * 0.55);
     float microSpec = pow(max(dot(microN, H), 0.0001), 85.0);
-    float glint = smoothstep(0.80, 0.99, sparkleFacet) * microSpec * glintFade;
-    specLight += vec3(2.4, 1.35, 0.72) * glint * 0.90;
+    float glint = smoothstep(0.79, 0.99, sparkleFacet) * microSpec * glintFade;
+    directSpec += vec3(2.5, 1.40, 0.75) * glint * 0.95;
   }
 
-  vec3 litColor = baseAlbedo * (directLight + ambientLight) + specLight + crestScatter;
+  vec3 litColor = directDiffuse + directSpec + ambientDiffuse + ambientSpec + crestScatter;
 
+  // 6. Physically matched dusk aerial perspective
   vec3 viewDir = normalize(vWorldPos - cameraPosition);
   vec3 fogCol = evalDuskSky(viewDir, false);
 

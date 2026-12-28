@@ -35,18 +35,18 @@ function detectSoftwareWebGL(): boolean {
 /**
  * Single high-resolution continuous radial grid (NO LOD rings, NO holes, NO cracks, NO popping!).
  *
- * Spacing check (halfSegs = 180 -> 360x360 quads in ONE draw call):
- * - Near feet (0m):   ~1.05 m (matching Version 1's sharp foreground detail)
- * - At 60m:           ~1.45 m (sharper than Version 1 Ring 1)
- * - At 150m:          ~3.20 m (almost 3x sharper than Version 1 Ring 2)
+ * Spacing check (halfSegs = 190 -> 380x380 quads in ONE draw call, alternating diagonals):
+ * - Near feet (0m):   ~1.37 m (sharp foreground sculpting, wind-aligned rows)
+ * - At 150m:          ~2.15 m (ultra-clean midground silhouettes)
+ * - At 300m:          ~4.5 m  (smooth sweeping horizon ridges)
  * - Outer horizon:    +/-2200 m (4.4 km x 4.4 km seamless window)
  */
 function warpGridCoord(t: number): number {
   const a = Math.abs(t);
-  return Math.sign(t) * (a * 190.0 + Math.pow(a, 3.6) * 2010.0);
+  return Math.sign(t) * (a * 260.0 + Math.pow(a, 3.8) * 1940.0);
 }
 
-function buildUnifiedInfiniteTerrainGeometry(halfSegs = 180): THREE.BufferGeometry {
+function buildUnifiedInfiniteTerrainGeometry(halfSegs = 190): THREE.BufferGeometry {
   const sideVerts = halfSegs * 2 + 1;
   const positions = new Float32Array(sideVerts * sideVerts * 3);
 
@@ -70,12 +70,22 @@ function buildUnifiedInfiniteTerrainGeometry(halfSegs = 180): THREE.BufferGeomet
       const b = a + 1;
       const c = rowB + ix;
       const d = c + 1;
-      indices[iPtr++] = a;
-      indices[iPtr++] = c;
-      indices[iPtr++] = b;
-      indices[iPtr++] = b;
-      indices[iPtr++] = c;
-      indices[iPtr++] = d;
+      // Alternating diagonal split prevents directional sawtooth bias on curved ridges
+      if (((ix + iz) & 1) === 0) {
+        indices[iPtr++] = a;
+        indices[iPtr++] = c;
+        indices[iPtr++] = b;
+        indices[iPtr++] = b;
+        indices[iPtr++] = c;
+        indices[iPtr++] = d;
+      } else {
+        indices[iPtr++] = a;
+        indices[iPtr++] = c;
+        indices[iPtr++] = d;
+        indices[iPtr++] = a;
+        indices[iPtr++] = d;
+        indices[iPtr++] = b;
+      }
     }
   }
 
@@ -187,7 +197,7 @@ export function createDesertScene(
   scene.add(skyMesh);
 
   // 2. Single Seamless High-Resolution Infinite Desert Mesh (ZERO LOD rings!)
-  const terrainGeo = buildUnifiedInfiniteTerrainGeometry(180);
+  const terrainGeo = buildUnifiedInfiniteTerrainGeometry(190);
   const terrainMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: TERRAIN_VERTEX_SHADER,
