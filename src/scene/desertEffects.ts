@@ -238,6 +238,7 @@ export interface DesertCharacterEffects {
     windDirZ?: number,
     windSpeed?: number
   ) => void;
+  spawnSlidingGrain: (x: number, z: number, dirX: number, dirZ: number, speed: number) => void;
   updateParticles: (dt: number, windDirX?: number, windDirZ?: number, windSpeed?: number) => void;
   setVisible: (visible: boolean) => void;
   dispose: () => void;
@@ -535,6 +536,20 @@ export function createDesertCharacterEffects(
     puffGeo.attributes.position.needsUpdate = true;
   }
 
+  function spawnSlidingGrain(x: number, z: number, dirX: number, dirZ: number, speed: number): void {
+    const groundY = sampleRenderedTerrainHeight(x, z);
+    spawnGrain(
+      x,
+      groundY,
+      z,
+      dirX * speed + (Math.random() - 0.5) * 0.25,
+      0.22 + Math.random() * 0.34,
+      dirZ * speed + (Math.random() - 0.5) * 0.25,
+      0.42 + Math.random() * 0.35
+    );
+    grainGeo.attributes.position.needsUpdate = true;
+  }
+
   function updateParticles(
     dt: number,
     windDirX = _windUx,
@@ -613,6 +628,7 @@ export function createDesertCharacterEffects(
     updateShadow,
     spawnFootstep,
     spawnSandBurst,
+    spawnSlidingGrain,
     updateParticles,
     setVisible: (visible: boolean) => {
       group.visible = visible;

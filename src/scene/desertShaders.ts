@@ -814,8 +814,14 @@ void main() {
       float dHdx = (3.0 * (hTL - hTR) + 10.0 * (hML - hMR) + 3.0 * (hBL - hBR)) * (1.0 / 32.0);
       float dHdz = (3.0 * (hTL - hBL) + 10.0 * (hTC - hBC) + 3.0 * (hTR - hBR)) * (1.0 / 32.0);
       float worldStep = tStep * uTrackSpan;
-      float slopeScale = (uTrackRelief / max(worldStep, 0.0001)) * 1.12 * trackWindowMask;
+      float slopeScale = (uTrackRelief / max(worldStep, 0.0001)) * 1.02 * trackWindowMask;
       vec2 tGradXZ = vec2(dHdx, dHdz) * slopeScale;
+      // Soft-limit extreme wall slopes so shadowed inner footprint bowls never flash into neon sun glare
+      float tLen = length(tGradXZ);
+      float tSoft = tLen / (1.0 + tLen / 1.55);
+      if (tLen > 0.0001) {
+        tGradXZ *= tSoft / tLen;
+      }
 
       // Subtle discrete sand-grain slump break along sheared inner walls so close-ups feel gritty & real
       if (trackSharp > 0.02 || trackCompact > 0.05) {
@@ -855,7 +861,7 @@ void main() {
           sMax = max(sMax, occ);
         }
         float sunFade = smoothstep(0.025, 0.2, Lts.z);
-        trackShadow = 1.0 - clamp(sMax, 0.0, 1.0) * 0.58 * trackWindowMask * sunFade;
+        trackShadow = 1.0 - clamp(sMax, 0.0, 1.0) * 0.72 * trackWindowMask * sunFade;
       }
 
       // Smoothly erase untouched wind ripples strictly inside stamped footprint beds & fresh berms
@@ -1085,8 +1091,9 @@ void main() {
 
   // Subsurface dusk crest rim scatter + warm backlit highlight along freshly sheared berm ridges
   float crestRim = pow(max(1.0 - NdotV, 0.0001), 2.8) * smoothstep(0.1, 0.85, N.y + 0.2);
-  float bermBacklight = trackSharp * (0.25 + 0.75 * NdotL) * trackShadow;
-  vec3 crestScatter = vec3(1.28, 0.49, 0.21) * (backLight * crestRim * 0.36 + bermBacklight * 0.30) * (0.35 + 0.65 * macroShadow);
+  // Only raised berm crests catch warm backlit amber glow — never shadowed inner pit floors
+  float bermBacklight = trackSharp * smoothstep(-0.02, 0.14, trackH) * (0.25 + 0.75 * NdotL) * trackShadow;
+  vec3 crestScatter = vec3(1.28, 0.49, 0.21) * (backLight * crestRim * 0.36 + bermBacklight * 0.28) * (0.35 + 0.65 * macroShadow);
 
   // Sparkling individual silica quartz crystal micro-glints atop ripple layers
   float glintFade = (1.0 - smoothstep(4.0, 44.0, dist)) * totalShadow * smoothstep(0.02, 0.22, NdotL);
@@ -1132,16 +1139,16 @@ out float vSunDot;
 ${DESERT_NOISE_GLSL}
 
 void main() {
-  vec2 drift = uWindOffset * (4.2 + aSeed.y * 4.6);
+  vec2 drift = uWindOffset * (5.6 + aSeed.y * 6.4);
   vec2 rawPos = aSeed.xz * uSpan + drift;
 
   vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
   vec2 worldXZ = uCamXZ + rel;
 
   float groundY = sampleDesertHeight(worldXZ);
-  float floatWave = sin(uTime * (0.65 + aSeed.y * 1.1) + aSeed.x * 31.4) * (0.32 + uWindGust * 0.22);
+  float floatWave = sin(uTime * (0.75 + aSeed.y * 1.25) + aSeed.x * 31.4) * (0.34 + uWindGust * 0.24);
   // Half of the sand drift skims directly across the dune surface; the rest floats gently overhead
-  float lowBand = aSeed.y < 0.5 ? aSeed.y * 1.9 : 0.85 + (aSeed.y - 0.5) * 8.4;
+  float lowBand = aSeed.y < 0.5 ? aSeed.y * 1.7 : 0.80 + (aSeed.y - 0.5) * 7.8;
   float y = groundY + 0.10 + lowBand * (1.0 - uWindGust * 0.15) + floatWave;
 
   vec3 worldPos = vec3(worldXZ.x, y, worldXZ.y);
@@ -1150,15 +1157,15 @@ void main() {
 
   float dist = length(rel);
   float boxFade = 1.0 - smoothstep(uSpan * 0.30, uSpan * 0.49, max(abs(rel.x), abs(rel.y)));
-  float nearFade = smoothstep(1.2, 6.2, dist);
+  float nearFade = smoothstep(1.2, 6.0, dist);
   float heightBias = smoothstep(4.0, 26.0, groundY) * 0.5 + 0.5;
 
-  vAlpha = boxFade * nearFade * heightBias * (0.17 + 0.18 * aSeed.y) * (0.72 + uWindGust * 0.88);
+  vAlpha = boxFade * nearFade * heightBias * (0.22 + 0.22 * aSeed.y) * (0.78 + uWindGust * 0.92);
   vec3 viewDir = normalize(worldPos - cameraPosition);
   vSunDot = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
 
-  float baseSize = mix(125.0, 310.0, aSeed.y);
-  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 1.5, 78.0);
+  float baseSize = mix(145.0, 340.0, aSeed.y);
+  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 1.8, 86.0);
 }
 `;
 
@@ -1201,8 +1208,6 @@ out float vAlpha;
 out float vSunDot;
 out float vGlint;
 out float vSoftness;
-out float vTailLen;
-out vec2 vStreakDir;
 
 ${DESERT_NOISE_GLSL}
 
@@ -1210,79 +1215,67 @@ void main() {
   vec2 liveWDir = normalize(uWindDir + vec2(0.0001));
   vec2 perpDir = vec2(-liveWDir.y, liveWDir.x);
 
-  // Power-law size distribution: mostly ultra-fine crisp grains, fewer mid specks, rare soft close-pass streaks
-  float sizeRank = pow(aSeed.w, 2.3);
-  float isCloseStreak = step(0.92, aSeed.w);
+  // Balanced size distribution: crisp fine airborne sand dots with a few softly defocused close passes
+  float sizeRank = pow(aSeed.w, 1.35);
+  float isCloseBokeh = step(0.92, aSeed.w);
 
-  // Brisk saltation speed scaled cleanly by height band (low bouncing grains slightly slower than high wisps)
-  float speedMul = mix(2.9, 7.6, aSeed.y);
-  float swirl = sin(uTime * (1.35 + aSeed.w * 2.1) + aSeed.x * 37.0) * (0.14 + aSeed.y * 0.36);
+  // Brisk wind-driven advection scaled by height band
+  float speedMul = mix(4.2, 9.6, aSeed.y);
+  float swirl = sin(uTime * (1.5 + aSeed.w * 2.1) + aSeed.x * 37.0) * (0.18 + aSeed.y * 0.42);
   vec2 rawPos = aSeed.xz * uSpan + uWindOffset * speedMul + perpDir * swirl;
 
   vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
   vec2 worldXZ = uCamXZ + rel;
 
-  // Cluster grains organically into sweeping gust wisps & dune-crest plumes (never uniform confetti soup!)
-  vec2 plumeXZ = worldXZ - uWindOffset * 1.45;
-  vec2 plumeUV = vec2(dot(plumeXZ, liveWDir) * 0.14, dot(plumeXZ, perpDir) * 0.42);
+  // Gentle organic gust clustering so dots move in natural desert breezes
+  vec2 plumeXZ = worldXZ - uWindOffset * 1.5;
+  vec2 plumeUV = vec2(dot(plumeXZ, liveWDir) * 0.14, dot(plumeXZ, perpDir) * 0.36);
   float plumeNoise = dValueNoise(plumeUV);
-  float plumeMask = smoothstep(0.24, 0.80, plumeNoise + uWindGust * 0.22);
+  float plumeMask = smoothstep(0.16, 0.78, plumeNoise + uWindGust * 0.28);
 
   float groundY = sampleDesertHeight(worldXZ);
-  // Cheap finite-difference slope along sun direction so grains tucked behind dark dune faces dim naturally
   float groundSun = sampleDesertHeight(worldXZ + uSunDir.xz * 1.4);
-  float sunSlopeLit = smoothstep(-0.32, 0.24, (groundY - groundSun) * 0.72 + 0.10);
+  float sunSlopeLit = smoothstep(-0.35, 0.24, (groundY - groundSun) * 0.72 + 0.15);
 
-  // True physical parabolic saltation bounces near the sand vs silky sweeping sheets slightly higher
-  float cycle = fract(uTime * (1.45 + aSeed.y * 1.9 + uWindGust * 0.9) + aSeed.w * 7.13 + aSeed.x * 11.7);
+  // Parabolic sand-skimming bounces low near the ground + airy floating sand dots overhead
+  float cycle = fract(uTime * (1.5 + aSeed.y * 1.9 + uWindGust * 0.9) + aSeed.w * 7.13 + aSeed.x * 11.7);
   float parabola = 4.0 * cycle * (1.0 - cycle);
   float heightAbove;
-  if (aSeed.y < 0.72) {
-    float band = aSeed.y / 0.72;
-    heightAbove = 0.016 + band * 0.08 + parabola * (0.09 + band * 0.24 + uWindGust * 0.15);
+  if (aSeed.y < 0.62) {
+    float band = aSeed.y / 0.62;
+    heightAbove = 0.025 + band * 0.12 + parabola * (0.14 + band * 0.38 + uWindGust * 0.20);
   } else {
-    float band = (aSeed.y - 0.72) / 0.28;
-    heightAbove = 0.22 + band * 0.95 + sin(cycle * 6.2831853 + aSeed.z * 5.0) * (0.12 + uWindGust * 0.14);
+    float band = (aSeed.y - 0.62) / 0.38;
+    heightAbove = 0.32 + band * 1.65 + sin(cycle * 6.2831853 + aSeed.z * 5.0) * (0.18 + uWindGust * 0.18);
   }
 
   vec3 worldPos = vec3(worldXZ.x, groundY + heightAbove, worldXZ.y);
   vec4 clipCur = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   gl_Position = clipCur;
 
-  // Screen-space projected wind direction so teardrop motion tails align physically with travel
-  vec4 clipNext = projectionMatrix * viewMatrix * vec4(worldPos + vec3(liveWDir.x, 0.0, liveWDir.y) * 0.55, 1.0);
-  vec2 ndcCur = clipCur.xy / max(clipCur.w, 0.001);
-  vec2 ndcNext = clipNext.xy / max(clipNext.w, 0.001);
-  vec2 sDir = vec2(ndcNext.x - ndcCur.x, -(ndcNext.y - ndcCur.y));
-  float sLen = length(sDir);
-  vStreakDir = sLen > 0.0001 ? sDir / sLen : vec2(1.0, 0.0);
-
   float viewDist = length(worldPos - cameraPosition);
   float edgeDist = max(abs(rel.x), abs(rel.y));
   float boxFade = 1.0 - smoothstep(uSpan * 0.34, uSpan * 0.495, edgeDist);
-  float nearFade = smoothstep(0.55, 1.55, viewDist);
-  float farFade = 1.0 - smoothstep(10.0, 23.0, viewDist);
-  float windVis = clamp(0.58 + uWindSpeed * 0.18 + uWindGust * 0.48, 0.45, 1.38);
+  float nearFade = smoothstep(0.45, 1.35, viewDist);
+  float farFade = 1.0 - smoothstep(10.5, 22.5, viewDist);
+  float windVis = clamp(0.80 + uWindSpeed * 0.18 + uWindGust * 0.40, 0.72, 1.48);
 
-  // Close defocused pass-by streaks stay ultra-subtle; fine low grains stay crisp & readable
-  float baseOpacity = mix(mix(0.46, 0.78, aSeed.y), 0.24, isCloseStreak);
-  vAlpha = boxFade * nearFade * farFade * mix(0.28, 1.0, plumeMask) * baseOpacity * windVis;
+  float baseOpacity = mix(mix(0.70, 0.95, aSeed.y), 0.34, isCloseBokeh);
+  vAlpha = boxFade * nearFade * farFade * mix(0.48, 1.0, plumeMask) * baseOpacity * windVis;
 
   vec3 viewDir = normalize(worldPos - cameraPosition);
   float backScatter = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
-  vSunDot = clamp(backScatter * 0.72 + sunSlopeLit * 0.38, 0.0, 1.0);
+  vSunDot = clamp(backScatter * 0.72 + sunSlopeLit * 0.42, 0.0, 1.0);
 
-  // Rare crisp quartz catchlight flash as individual tumbling grains align with dusk sun
-  float tumble = sin(uTime * (8.5 + aSeed.w * 7.0) + aSeed.z * 53.0);
-  vGlint = smoothstep(0.88, 0.995, tumble) * smoothstep(0.25, 0.95, backScatter) * sunSlopeLit * (1.0 - isCloseStreak);
+  // Subtle tumbling quartz sparkle
+  float tumble = sin(uTime * (7.5 + aSeed.w * 6.5) + aSeed.z * 53.0);
+  vGlint = smoothstep(0.84, 0.99, tumble) * smoothstep(0.18, 0.92, backScatter) * sunSlopeLit * (1.0 - isCloseBokeh);
 
-  // Softness & tapered motion tail length driven by speed & near-camera defocus
-  float nearDefocus = 1.0 - smoothstep(1.2, 3.6, viewDist);
-  vSoftness = clamp(nearDefocus * 0.55 + isCloseStreak * 0.45, 0.0, 1.0);
-  vTailLen = clamp(0.24 + uWindGust * 0.24 + sLen * 0.95 + isCloseStreak * 0.16, 0.22, 0.52);
+  float nearDefocus = 1.0 - smoothstep(1.1, 3.0, viewDist);
+  vSoftness = clamp(nearDefocus * 0.42 + isCloseBokeh * 0.48, 0.0, 1.0);
 
-  float basePx = mix(mix(12.5, 25.0, sizeRank), 34.0, isCloseStreak) * (0.88 + uWindGust * 0.24);
-  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.75), 1.6, mix(5.8, 9.2, isCloseStreak));
+  float basePx = mix(mix(16.0, 31.0, sizeRank), 40.0, isCloseBokeh) * (0.90 + uWindGust * 0.22);
+  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.72), 2.4, mix(6.8, 9.6, isCloseBokeh));
 }
 `;
 
@@ -1293,41 +1286,148 @@ in float vAlpha;
 in float vSunDot;
 in float vGlint;
 in float vSoftness;
-in float vTailLen;
-in vec2 vStreakDir;
+out vec4 fragColor;
+
+void main() {
+  // Crisp round floating sand dot with gentle dusk bokeh edge
+  vec2 p = gl_PointCoord - 0.5;
+  float d2 = dot(p, p) * 4.0;
+  if (d2 > 1.0) discard;
+
+  float sharpness = mix(3.2, 1.65, vSoftness);
+  float alpha = exp(-d2 * sharpness) * (1.0 - smoothstep(0.55, 1.0, d2));
+
+  vec3 shadowDot = vec3(0.46, 0.30, 0.30);
+  vec3 litDot = vec3(0.98, 0.72, 0.42);
+  vec3 glintCol = vec3(1.0, 0.92, 0.72);
+  vec3 col = mix(shadowDot, litDot, smoothstep(0.06, 0.85, vSunDot));
+  col = mix(col, glintCol, vGlint * 0.92);
+
+  fragColor = vec4(col, alpha * vAlpha);
+}
+`;
+
+/**
+ * Physical terrain-hugging sand-slide cascade shader:
+ * Each dot anchors to a world-locked cell on the dune surface, measures the REAL 2-step
+ * steepest-descent terrain gradient, and visibly pours downhill along sloped faces and
+ * windward/leeward crests (zero fake scrolling noise smeared onto the terrain texture).
+ */
+export const SAND_SLIDE_VERTEX_SHADER = /* glsl */ `
+precision highp float;
+
+in vec4 aSeed; // x, z = wrapped anchor seed [0..1], y = rivulet/speed seed, w = size/phase seed
+
+uniform float uTime;
+uniform vec2 uCamXZ;
+uniform float uSpan;
+uniform float uPixelRatio;
+uniform vec3 uSunDir;
+uniform vec2 uWindDir;
+uniform float uWindSpeed;
+uniform float uWindGust;
+
+out float vAlpha;
+out float vSunDot;
+out float vGlint;
+
+${DESERT_NOISE_GLSL}
+
+void main() {
+  vec2 liveWDir = normalize(uWindDir + vec2(0.0001));
+
+  // Anchor stays permanently locked in world space as the camera moves
+  vec2 anchorRel = mod(aSeed.xz * uSpan - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
+  vec2 anchorXZ = uCamXZ + anchorRel;
+
+  // Measure real dune gradient at anchor so sand flows strictly DOWNHILL (+ light wind push)
+  float eps = 0.65;
+  float h0 = sampleDesertHeight(anchorXZ);
+  float hX = sampleDesertHeight(anchorXZ + vec2(eps, 0.0));
+  float hZ = sampleDesertHeight(anchorXZ + vec2(0.0, eps));
+  vec2 grad0 = vec2(hX - h0, hZ - h0) / eps;
+  float slope0 = length(grad0);
+  vec2 down0 = slope0 > 0.01 ? -grad0 / slope0 : liveWDir;
+
+  // Combine gravity descent with gentle live wind push across exposed ridges
+  float gravWeight = smoothstep(0.06, 0.34, slope0);
+  vec2 flowDir0 = normalize(down0 * (0.35 + gravWeight * 1.45) + liveWDir * (0.65 - gravWeight * 0.38));
+
+  // Continuous looping downhill slide cycle (gravity-accelerated along slope)
+  float rate = (0.34 + aSeed.y * 0.34 + slope0 * 0.42) * (0.85 + uWindSpeed * 0.16);
+  float phase = fract(uTime * rate + aSeed.w * 11.73 + aSeed.x * 5.31);
+  float travelDist = mix(1.4, 4.4, gravWeight) * (0.62 + aSeed.y * 0.65);
+  float distAlong = pow(phase, 1.32) * travelDist;
+
+  // 2-step curved path so sliding rivulets follow concave/convex dune faces organically
+  vec2 midXZ = anchorXZ + flowDir0 * (distAlong * 0.5);
+  float hm = sampleDesertHeight(midXZ);
+  float hmX = sampleDesertHeight(midXZ + vec2(eps, 0.0));
+  float hmZ = sampleDesertHeight(midXZ + vec2(0.0, eps));
+  vec2 grad1 = vec2(hmX - hm, hmZ - hm) / eps;
+  float slope1 = length(grad1);
+  vec2 down1 = slope1 > 0.01 ? -grad1 / slope1 : down0;
+  vec2 flowDir1 = normalize(mix(flowDir0, normalize(down1 * (0.4 + smoothstep(0.06, 0.34, slope1) * 1.4) + liveWDir * 0.35), 0.72));
+
+  vec2 worldXZ = midXZ + flowDir1 * (distAlong * 0.5);
+  float groundY = sampleDesertHeight(worldXZ);
+  float slopeHere = max(slope0, slope1);
+
+  // Cluster into organic downhill rivulets / sand tongues (never flat uniform rain)
+  float rivuletNoise = dValueNoise(anchorXZ * 0.42 + vec2(3.7, -9.1));
+  float rivuletMask = smoothstep(0.24, 0.78, rivuletNoise + gravWeight * 0.25);
+
+  // Hug the sand tightly with tiny tumbling hops over ripples as grains roll downhill
+  float microHop = abs(sin(phase * 18.84955 + aSeed.w * 17.0)) * (0.014 + slopeHere * 0.045);
+  float y = groundY + 0.022 + microHop;
+  vec3 worldPos = vec3(worldXZ.x, y, worldXZ.y);
+  vec4 clipCur = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+  gl_Position = clipCur;
+
+  // Visibility favors real steep dune faces, slip-faces & crests during gusts
+  float viewDist = length(worldPos - cameraPosition);
+  float edgeDist = max(abs(worldXZ.x - uCamXZ.x), abs(worldXZ.y - uCamXZ.y));
+  float boxFade = 1.0 - smoothstep(uSpan * 0.35, uSpan * 0.49, edgeDist);
+  float nearFade = smoothstep(0.4, 1.25, viewDist);
+  float farFade = 1.0 - smoothstep(20.0, 38.0, viewDist);
+  float lifeFade = smoothstep(0.0, 0.14, phase) * (1.0 - smoothstep(0.76, 1.0, phase));
+  float slopeVis = smoothstep(0.055, 0.24, slopeHere) * 0.88 + 0.12 * smoothstep(0.28, 0.9, uWindGust);
+
+  vAlpha = boxFade * nearFade * farFade * lifeFade * rivuletMask * slopeVis * (0.64 + 0.32 * aSeed.y);
+
+  // Match dusk sunlight vs shadowed leeward slopes
+  float hSun = sampleDesertHeight(worldXZ + uSunDir.xz * 1.2);
+  float sunLit = smoothstep(-0.30, 0.22, (groundY - hSun) * 0.8 + 0.12);
+  vec3 viewDir = normalize(worldPos - cameraPosition);
+  float backScatter = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
+  vSunDot = clamp(sunLit * 0.78 + backScatter * 0.34, 0.0, 1.0);
+  vGlint = smoothstep(0.86, 0.995, sin(uTime * 9.0 + aSeed.w * 43.0 + phase * 12.0)) * sunLit;
+
+  float basePx = mix(14.0, 26.0, pow(aSeed.w, 1.25));
+  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.75), 2.1, 6.2);
+}
+`;
+
+export const SAND_SLIDE_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in float vAlpha;
+in float vSunDot;
+in float vGlint;
 out vec4 fragColor;
 
 void main() {
   vec2 p = gl_PointCoord - 0.5;
-  vec2 perp = vec2(-vStreakDir.y, vStreakDir.x);
-
-  // Asymmetric tapered teardrop/comet grain profile:
-  // crisp leading grain head near +vStreakDir, wispy fading motion tail trailing behind
-  float along = dot(p, vStreakDir);
-  float across = dot(p, perp);
-
-  // Head sits slightly forward (+0.12); tail stretches smoothly backward along -vStreakDir
-  float headDist = along - 0.10;
-  float alongScale = headDist > 0.0 ? 0.12 : max(vTailLen, 0.18);
-  float u = headDist / alongScale;
-  // Taper width smoothly toward zero along the trailing tail
-  float tailTaper = headDist > 0.0 ? 1.0 : clamp(1.0 + u * 0.78, 0.22, 1.0);
-  float halfWidth = mix(0.085, 0.155, vSoftness) * tailTaper;
-  float v = across / max(halfWidth, 0.03);
-
-  float d2 = u * u + v * v;
+  float d2 = dot(p, p) * 4.0;
   if (d2 > 1.0) discard;
 
-  float sharpness = mix(3.8, 1.85, vSoftness);
-  float tailFade = headDist > 0.0 ? 1.0 : clamp(1.0 + u * 0.92, 0.0, 1.0);
-  float alpha = exp(-d2 * sharpness) * (1.0 - smoothstep(0.55, 1.0, d2)) * mix(0.45, 1.0, tailFade);
+  float alpha = exp(-d2 * 3.0) * (1.0 - smoothstep(0.55, 1.0, d2));
 
-  // Grounded dusk palette matching the actual terrain shadows and amber sunlight
-  vec3 shadowGrain = vec3(0.36, 0.24, 0.26);
-  vec3 litGrain = vec3(0.95, 0.67, 0.39);
-  vec3 glintCol = vec3(1.0, 0.90, 0.69);
-  vec3 col = mix(shadowGrain, litGrain, smoothstep(0.08, 0.88, vSunDot));
-  col = mix(col, glintCol, vGlint * 0.90);
+  vec3 shadowSand = vec3(0.42, 0.26, 0.26);
+  vec3 warmSand = vec3(0.95, 0.66, 0.36);
+  vec3 glintCol = vec3(1.0, 0.90, 0.68);
+  vec3 col = mix(shadowSand, warmSand, smoothstep(0.08, 0.85, vSunDot));
+  col = mix(col, glintCol, vGlint * 0.88);
 
   fragColor = vec4(col, alpha * vAlpha);
 }

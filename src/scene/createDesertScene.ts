@@ -15,6 +15,8 @@ import {
 import {
   SAND_GRAIN_FRAGMENT_SHADER,
   SAND_GRAIN_VERTEX_SHADER,
+  SAND_SLIDE_FRAGMENT_SHADER,
+  SAND_SLIDE_VERTEX_SHADER,
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
   TERRAIN_FRAGMENT_SHADER,
@@ -429,8 +431,8 @@ export function createDesertScene(
   scene.add(dustPoints);
 
   // 3b. Cinematic Wind-Blown Sand Saltation Grains (plume-clustered, tapered motion tails, dusk-lit)
-  const sandGrainCount = 2400;
-  const sandGrainSpan = 30;
+  const sandGrainCount = 3000;
+  const sandGrainSpan = 26;
   const grainSheetPositions = new Float32Array(sandGrainCount * 3);
   const grainSheetSeeds = new Float32Array(sandGrainCount * 4);
   for (let i = 0; i < sandGrainCount; i++) {
@@ -467,6 +469,45 @@ export function createDesertScene(
   grainSheetPoints.frustumCulled = false;
   grainSheetPoints.renderOrder = 11;
   scene.add(grainSheetPoints);
+
+  // 3c. Terrain-Hugging Downhill Sand-Slide Cascades (real steepest-descent flow on dune slopes)
+  const sandSlideCount = 3200;
+  const sandSlideSpan = 42;
+  const slidePositions = new Float32Array(sandSlideCount * 3);
+  const slideSeeds = new Float32Array(sandSlideCount * 4);
+  for (let i = 0; i < sandSlideCount; i++) {
+    const i4 = i * 4;
+    slideSeeds[i4] = ((i * 0.6823278038 + 0.13) % 1 + 1) % 1;
+    slideSeeds[i4 + 1] = ((i * 0.4655712319 + 0.37) % 1 + 1) % 1;
+    slideSeeds[i4 + 2] = ((i * 0.3176721962 + 0.71) % 1 + 1) % 1;
+    slideSeeds[i4 + 3] = ((i * 0.8191725134 + 0.29) % 1 + 1) % 1;
+  }
+  const slideGeo = new THREE.BufferGeometry();
+  slideGeo.setAttribute('position', new THREE.BufferAttribute(slidePositions, 3));
+  slideGeo.setAttribute('aSeed', new THREE.BufferAttribute(slideSeeds, 4));
+  const slideMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: SAND_SLIDE_VERTEX_SHADER,
+    fragmentShader: SAND_SLIDE_FRAGMENT_SHADER,
+    uniforms: {
+      uTime: { value: 0 },
+      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uSpan: { value: sandSlideSpan },
+      uPixelRatio: { value: pixelRatio },
+      uSunDir: { value: _sunVec.clone() },
+      uWindDir: { value: new THREE.Vector2(wind.dirX, wind.dirZ) },
+      uWindSpeed: { value: wind.speed },
+      uWindGust: { value: wind.gust },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    toneMapped: false,
+  });
+  const slidePoints = new THREE.Points(slideGeo, slideMat);
+  slidePoints.frustumCulled = false;
+  slidePoints.renderOrder = 10;
+  scene.add(slidePoints);
 
   // 4. Realistic Procedural Human Traveler + Terrain Shadow / Footprints / Puffs
   const charTextures = createCharacterTextures(renderer);
@@ -643,6 +684,7 @@ export function createDesertScene(
 
     dustMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
     grainSheetMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
+    slideMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
   }
 
   applyCameraTransform();
@@ -929,8 +971,8 @@ export function createDesertScene(
       const turnRate = dt > 0.0001 ? yawDelta / dt : 0;
       prevPlayerYaw = playerYaw;
 
-      // Update rolling GPU sand displacement window & live wind-driven sand drift
-      sandTracks.update(playerX, playerZ, dt, wind.dirX, wind.dirZ, wind.speed);
+      // Update rolling GPU sand displacement window, downhill avalanche & live wind-driven sand drift
+      sandTracks.update(playerX, playerZ, dt, wind.dirX, wind.dirZ, wind.speed, effects.spawnSlidingGrain);
 
       // Narrow outer heel-drag scuff ONLY when pivoting sharply or fast downhill sliding
       // so individual left/right sculpted footprints remain razor-clear and never buried!
@@ -1109,6 +1151,10 @@ export function createDesertScene(
     grainSheetMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
     grainSheetMat.uniforms.uWindSpeed.value = wind.speed;
     grainSheetMat.uniforms.uWindGust.value = wind.gust;
+    slideMat.uniforms.uTime.value = elapsedTime;
+    slideMat.uniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
+    slideMat.uniforms.uWindSpeed.value = wind.speed;
+    slideMat.uniforms.uWindGust.value = wind.gust;
     for (let k = 0; k < CLIP_LEVELS; k++) {
       clipMaterials[k].uniforms.uTime.value = elapsedTime;
     }
@@ -1248,6 +1294,8 @@ export function createDesertScene(
       dustMat.dispose();
       grainSheetGeo.dispose();
       grainSheetMat.dispose();
+      slideGeo.dispose();
+      slideMat.dispose();
       textures.dispose();
       renderer.dispose();
       if (dom.parentNode === container) {

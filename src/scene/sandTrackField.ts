@@ -91,7 +91,8 @@ export interface SandTrackField {
     dt: number,
     windDirX?: number,
     windDirZ?: number,
-    windSpeed?: number
+    windSpeed?: number,
+    onAvalancheGrain?: (wx: number, wz: number, dirX: number, dirZ: number, speed: number) => void
   ) => void;
   /** Queue ONLY dirty sub-rows for partial GPU upload right before renderer.render */
   flush: () => void;
@@ -177,6 +178,13 @@ export function createSandTrackField(): SandTrackField {
 
   let lastMarkedChunk = -1;
 
+  // Zero-GC scratch buffers for double-buffered isotropic 8-neighbor granular avalanche solver
+  // Covers one 32x32 chunk plus a 1-texel halo border (34x34 = 1156 cells).
+  const HALO = CHUNK_SIZE + 2;
+  const deltaH = new Int16Array(HALO * HALO);
+  const carryG = new Uint8Array(HALO * HALO);
+  const carryA = new Uint8Array(HALO * HALO);
+
   // Zero-GC progressive press-in queue so footsteps and craters glide smoothly into the sand
   // over ~0.17-0.18s (with heel-to-toe weight roll) instead of popping in on a single frame.
   const MAX_ACTIVE_STAMPS = 12;
@@ -194,6 +202,7 @@ export function createSandTrackField(): SandTrackField {
     radius: number;
     depth: number;
     rimHeight: number;
+    stackBoost: number;
   }
   const activeStamps: ActiveStamp[] = Array.from({ length: MAX_ACTIVE_STAMPS }, () => ({
     active: false,
@@ -209,6 +218,7 @@ export function createSandTrackField(): SandTrackField {
     radius: 0,
     depth: 0,
     rimHeight: 0,
+    stackBoost: 0,
   }));
 
   function markChunkActiveAndDirty(cx: number, cy: number, wakeFrames = 26): void {
@@ -347,7 +357,8 @@ export function createSandTrackField(): SandTrackField {
     dt: number,
     windDirX = _windUX,
     windDirZ = _windUZ,
-    windSpeed = 0.85
+    windSpeed = 0.85,
+    onAvalancheGrain?: (wx: number, wz: number, dirX: number, dirZ: number, speed: number) => void
   ): void {
     center.set(playerX, playerZ);
     const ix = Math.round(playerX * TEXELS_PER_METER);
@@ -369,38 +380,34 @@ export function createSandTrackField(): SandTrackField {
       s.elapsed += dt;
       const p = s.elapsed >= s.duration ? 1.0 : s.elapsed / s.duration;
       if (s.kind === 0) {
-        applyFootstepStamp(s.x, s.z, s.heading, s.isLeft, s.intensity, s.seed, p, true);
+        applyFootstepStamp(s.x, s.z, s.heading, s.isLeft, s.intensity, s.seed, p, true, s.stackBoost);
       } else {
-        applyCraterStamp(s.x, s.z, s.heading, s.radius, s.depth, s.rimHeight, s.seed, p, true);
+        applyCraterStamp(s.x, s.z, s.heading, s.radius, s.depth, s.rimHeight, s.seed, p, true, s.stackBoost);
       }
       if (p >= 1.0) {
-        // One-shot mass push-out & stacking onto outer rim once press-in completes
-        if (s.kind === 0) {
-          pushRimStack(s.x, s.z, 0.30, 0.44, 0.085 + s.intensity * 0.065);
-        } else {
-          pushRimStack(s.x, s.z, s.radius * 0.96, s.radius * 1.48, 0.14 + s.depth * 0.09);
-        }
         s.active = false;
       }
     }
 
-    // Real-time mass-conserving angle-of-repose granular avalanche & slope-sliding solver (~30 Hz)
-    // Combines displaced berm height with actual underlying dune slope so piles slump outward on flat
-    // ground and cascade physically downhill along steep leeward dune slopes!
+    // Real-time mass-conserving, isotropic double-buffered 8-neighbor angle-of-repose sand physics (~30 Hz)
+    // - Uses per-chunk 34x34 delta buffers (Jacobi update) so sand relaxes smoothly in ALL directions
+    //   with zero directional ridges, zero diagonal stripes, and zero sharp spikes inside cavities.
+    // - Couples displaced berm mass with the REAL underlying dune slope gradient from terrain height
+    //   so piles slump symmetrically on flat sand and cascade physically downhill on steep slip faces.
     const texelM = TRACK_WORLD_SPAN / TRACK_RES;
-    const invTexelM = TEXELS_PER_METER;
     const bytePerM = 127.0 / TRACK_RELIEF_METERS;
-    const REPOSE_DIFF = 7.5; // ~28 deg dry loose quartz sand angle of repose
+    const REPOSE_CARD = 6.2; // lively visible dry-sand angle of repose slumping
+    const REPOSE_DIAG = 8.8; // REPOSE_CARD * sqrt(2)
 
     physicsAccum += dt;
-    if (physicsAccum >= 0.032 && activeIndices.length > 0) {
+    if (physicsAccum >= 0.024 && activeIndices.length > 0) {
       physicsAccum = 0;
       physicsTick = (physicsTick + 1) | 0;
-      const flipOrder = (physicsTick & 1) === 1;
       const curCenterFX = fract(playerX / TRACK_WORLD_SPAN) * TRACK_RES;
       const curCenterFZ = fract(playerZ / TRACK_WORLD_SPAN) * TRACK_RES;
       const maxChecks = Math.min(activeIndices.length, 48);
       let processedAwake = 0;
+      let emittedGrains = 0;
 
       for (let step = 0; step < maxChecks && processedAwake < 14; step++) {
         if (activeIndices.length === 0) break;
@@ -415,7 +422,7 @@ export function createSandTrackField(): SandTrackField {
         const y0 = cy * CHUNK_SIZE;
         const x0 = cx * CHUNK_SIZE;
 
-        // Compute true physical dune slope under this 0.5m x 0.5m chunk (4 terrain taps per chunk)
+        // Sample true physical dune slope across this 0.5m x 0.5m chunk
         let relCX = x0 + 16 - curCenterFX;
         let relCZ = y0 + 16 - curCenterFZ;
         if (relCX > TRACK_RES * 0.5) relCX -= TRACK_RES;
@@ -430,96 +437,205 @@ export function createSandTrackField(): SandTrackField {
         const hZm = sampleRenderedTerrainHeight(chunkWX, chunkWZ - 0.25);
         const dHdx = (hXp - hXm) * 2.0;
         const dHdz = (hZp - hZm) * 2.0;
-        // Per-texel slope bias in height-bytes (clamped so natural dunes don't self-destruct without disturbance)
-        const biasX = Math.max(-7.8, Math.min(7.8, dHdx * texelM * bytePerM));
-        const biasZ = Math.max(-7.8, Math.min(7.8, dHdz * texelM * bytePerM));
+        // Slope bias in height-bytes per texel (stronger response so dune-face sand visibly slides downhill)
+        const biasX = Math.max(-9.5, Math.min(9.5, dHdx * texelM * bytePerM * 1.35));
+        const biasZ = Math.max(-9.5, Math.min(9.5, dHdz * texelM * bytePerM * 1.35));
 
+        deltaH.fill(0);
+        carryG.fill(0);
+        carryA.fill(0);
         let movedInChunk = false;
-        const lyStart = flipOrder ? CHUNK_SIZE - 1 : 0;
-        const lyEnd = flipOrder ? -1 : CHUNK_SIZE;
-        const lyStep = flipOrder ? -1 : 1;
-        const lxStart = flipOrder ? CHUNK_SIZE - 1 : 0;
-        const lxEnd = flipOrder ? -1 : CHUNK_SIZE;
-        const lxStep = flipOrder ? -1 : 1;
 
-        for (let ly = lyStart; ly !== lyEnd; ly += lyStep) {
+        // Pass 1: Accumulate symmetric mass-conserving outflows from every unstable texel into halo buffer
+        for (let ly = 0; ly < CHUNK_SIZE; ly++) {
           const ty = y0 + ly;
           const row = ty * TRACK_RES;
-          for (let lx = lxStart; lx !== lxEnd; lx += lxStep) {
+          const hRow = (ly + 1) * HALO;
+          for (let lx = 0; lx < CHUNK_SIZE; lx++) {
             const tx = x0 + lx;
             const i = row + tx;
             if (u32[i] === NEUTRAL_U32) continue;
 
             const p = i * 4;
-            let h = data[p];
-            // Only active pushed berms, steep cavity walls, or disturbed sand cascade
-            let bestDiff = REPOSE_DIFF;
-            let bestNX = 0;
-            let bestNY = 0;
-            let bestNP = -1;
+            const h = data[p];
+            if (h <= 2) continue;
 
-            // 4 cardinal neighbors with real underlying terrain slope bias
-            for (let dir = 0; dir < 4; dir++) {
-              const d = (dir + physicsTick) & 3;
-              const ox = d === 0 ? 1 : d === 1 ? -1 : 0;
-              const oz = d === 2 ? 1 : d === 3 ? -1 : 0;
-              const nx = wrapIndex(tx + ox);
-              const ny = wrapIndex(ty + oz);
-              const np = (ny * TRACK_RES + nx) * 4;
-              const nH = data[np];
-              // Avoid eating untouched uphill terrain endlessly; only flow from disturbed mound or into cavity
-              const diff = h - nH - (ox * biasX + oz * biasZ);
-              if (diff > bestDiff && (h > NEUTRAL_H || nH < NEUTRAL_H)) {
-                bestDiff = diff;
-                bestNX = nx;
-                bestNY = ny;
-                bestNP = np;
-              }
+            let e0 = 0, e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0, e7 = 0;
+            let excessSum = 0;
+            let maxExcess = 0;
+
+            // Only transfer out of disturbed mounds or into cavities (prevents eating flat desert forever)
+            const canShedFlat = h > NEUTRAL_H;
+
+            // 8 isotropic neighbors (cardinals weighted 1.0, diagonals weighted 0.707)
+            let nx = wrapIndex(tx + 1);
+            let nH = data[(ty * TRACK_RES + nx) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = h - nH - biasX - REPOSE_CARD;
+              if (ex > 0) { e0 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            nx = wrapIndex(tx - 1);
+            nH = data[(ty * TRACK_RES + nx) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = h - nH + biasX - REPOSE_CARD;
+              if (ex > 0) { e1 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            let ny = wrapIndex(ty + 1);
+            nH = data[(ny * TRACK_RES + tx) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = h - nH - biasZ - REPOSE_CARD;
+              if (ex > 0) { e2 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            ny = wrapIndex(ty - 1);
+            nH = data[(ny * TRACK_RES + tx) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = h - nH + biasZ - REPOSE_CARD;
+              if (ex > 0) { e3 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
 
-            if (bestNP >= 0 && h > 2) {
-              const excess = bestDiff - REPOSE_DIFF;
-              const move = Math.min(3, Math.max(1, (excess * 0.36) | 0));
-              const dstH = data[bestNP];
-              const maxCanTake = 254 - dstH;
-              const maxCanGive = h - 2;
-              const actual = Math.min(move, maxCanTake, maxCanGive);
-              if (actual > 0) {
-                h -= actual;
-                data[p] = h;
-                data[bestNP] = dstH + actual;
-                // Newly slid loose sand erases ripples where it deposits & leaves a softer ridge lip
-                const srcG = data[p + 1];
-                if (srcG > data[bestNP + 1]) {
-                  data[bestNP + 1] = Math.max(data[bestNP + 1], Math.min(255, Math.round(srcG * 0.85)));
-                }
-                const srcA = data[p + 3];
-                if (srcA > 20) {
-                  data[bestNP + 3] = Math.max(data[bestNP + 3], Math.round(srcA * 0.45));
-                  data[p + 3] = Math.max(0, srcA - 3);
-                }
+            // Diagonals
+            const nxP = wrapIndex(tx + 1);
+            const nxM = wrapIndex(tx - 1);
+            const nyP = wrapIndex(ty + 1);
+            const nyM = wrapIndex(ty - 1);
+            nH = data[(nyP * TRACK_RES + nxP) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = (h - nH - (biasX + biasZ) - REPOSE_DIAG) * 0.707;
+              if (ex > 0) { e4 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            nH = data[(nyP * TRACK_RES + nxM) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = (h - nH - (-biasX + biasZ) - REPOSE_DIAG) * 0.707;
+              if (ex > 0) { e5 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            nH = data[(nyM * TRACK_RES + nxP) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = (h - nH - (biasX - biasZ) - REPOSE_DIAG) * 0.707;
+              if (ex > 0) { e6 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+            nH = data[(nyM * TRACK_RES + nxM) * 4];
+            if (canShedFlat || nH < NEUTRAL_H) {
+              const ex = (h - nH - (-biasX - biasZ) - REPOSE_DIAG) * 0.707;
+              if (ex > 0) { e7 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
+            }
+
+            if (excessSum <= 0.6) continue;
+
+            // Smooth Jacobi outflow cap: lively cascading flow while staying completely spike-free
+            const totalOutTarget = Math.min(maxExcess * 0.42, h - 2, 5.5);
+            const scale = totalOutTarget / excessSum;
+            const d0 = (e0 * scale) | 0;
+            const d1 = (e1 * scale) | 0;
+            const d2 = (e2 * scale) | 0;
+            const d3 = (e3 * scale) | 0;
+            const d4 = (e4 * scale) | 0;
+            const d5 = (e5 * scale) | 0;
+            const d6 = (e6 * scale) | 0;
+            const d7 = (e7 * scale) | 0;
+            let sent = d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7;
+
+            // When excess is fractional (0.6..~2.5), keep gentle stochastic-free creeping relaxation
+            // into the single steepest neighbor so fine slopes settle smoothly down to angle of repose.
+            const hc = hRow + (lx + 1);
+            if (sent === 0 && maxExcess >= 1.6) {
+              let bestSlot = -1;
+              let bestE = 0;
+              if (e0 > bestE) { bestE = e0; bestSlot = 0; }
+              if (e1 > bestE) { bestE = e1; bestSlot = 1; }
+              if (e2 > bestE) { bestE = e2; bestSlot = 2; }
+              if (e3 > bestE) { bestE = e3; bestSlot = 3; }
+              if (e4 > bestE) { bestE = e4; bestSlot = 4; }
+              if (e5 > bestE) { bestE = e5; bestSlot = 5; }
+              if (e6 > bestE) { bestE = e6; bestSlot = 6; }
+              if (e7 > bestE) { bestE = e7; bestSlot = 7; }
+              if (bestSlot >= 0) {
+                const off =
+                  bestSlot === 0 ? 1 :
+                  bestSlot === 1 ? -1 :
+                  bestSlot === 2 ? HALO :
+                  bestSlot === 3 ? -HALO :
+                  bestSlot === 4 ? HALO + 1 :
+                  bestSlot === 5 ? HALO - 1 :
+                  bestSlot === 6 ? -HALO + 1 : -HALO - 1;
+                deltaH[hc] -= 1;
+                deltaH[hc + off] += 1;
+                const sG = (data[p + 1] * 0.82) | 0;
+                const sA = (data[p + 3] * 0.42) | 0;
+                if (sG > carryG[hc + off]) carryG[hc + off] = sG;
+                if (sA > carryA[hc + off]) carryA[hc + off] = sA;
                 movedInChunk = true;
-                const ncx = bestNX >> 5;
-                const ncy = bestNY >> 5;
-                if (ncx !== cx || ncy !== cy) {
+              }
+              continue;
+            }
+
+            if (sent <= 0) continue;
+            if (onAvalancheGrain && emittedGrains < 8 && maxExcess > 5.0 && ((lx + ly + physicsTick) & 7) === 0) {
+              const sLen = Math.hypot(biasX, biasZ);
+              const dX = sLen > 0.15 ? -biasX / sLen : windDirX;
+              const dZ = sLen > 0.15 ? -biasZ / sLen : windDirZ;
+              let rx = tx - curCenterFX;
+              let rz = ty - curCenterFZ;
+              if (rx > TRACK_RES * 0.5) rx -= TRACK_RES;
+              else if (rx < -TRACK_RES * 0.5) rx += TRACK_RES;
+              if (rz > TRACK_RES * 0.5) rz -= TRACK_RES;
+              else if (rz < -TRACK_RES * 0.5) rz += TRACK_RES;
+              onAvalancheGrain(playerX + rx * texelM, playerZ + rz * texelM, dX, dZ, 0.85 + Math.min(1.6, maxExcess * 0.06));
+              emittedGrains++;
+            }
+            const sG = (data[p + 1] * 0.82) | 0;
+            const sA = (data[p + 3] * 0.42) | 0;
+
+            deltaH[hc] -= sent;
+            if (d0 > 0) { const t = hc + 1; deltaH[t] += d0; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d1 > 0) { const t = hc - 1; deltaH[t] += d1; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d2 > 0) { const t = hc + HALO; deltaH[t] += d2; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d3 > 0) { const t = hc - HALO; deltaH[t] += d3; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d4 > 0) { const t = hc + HALO + 1; deltaH[t] += d4; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d5 > 0) { const t = hc + HALO - 1; deltaH[t] += d5; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d6 > 0) { const t = hc - HALO + 1; deltaH[t] += d6; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            if (d7 > 0) { const t = hc - HALO - 1; deltaH[t] += d7; if (sG > carryG[t]) carryG[t] = sG; if (sA > carryA[t]) carryA[t] = sA; }
+            movedInChunk = true;
+          }
+        }
+
+        // Pass 2: Commit accumulated mass-conserving deltas atomically across chunk + 1-texel border
+        if (movedInChunk) {
+          for (let hy = 0; hy < HALO; hy++) {
+            const hRow = hy * HALO;
+            const ty = wrapIndex(y0 + hy - 1);
+            const row = ty * TRACK_RES;
+            for (let hx = 0; hx < HALO; hx++) {
+              const hc = hRow + hx;
+              const dh = deltaH[hc];
+              if (dh === 0) continue;
+              const tx = wrapIndex(x0 + hx - 1);
+              const p = (row + tx) * 4;
+              const nextH = clampByte(data[p] + dh);
+              if (nextH !== data[p]) {
+                data[p] = nextH;
+                const cg = carryG[hc];
+                if (cg > data[p + 1]) data[p + 1] = cg;
+                const ca = carryA[hc];
+                if (dh > 0) {
+                  if (ca > data[p + 3]) data[p + 3] = ca;
+                } else if (data[p + 3] > 2) {
+                  // Flowing crests gently soften rather than sharpening into spikes
+                  data[p + 3] = data[p + 3] - 2;
+                }
+                if (hx === 0 || hx === HALO - 1 || hy === 0 || hy === HALO - 1) {
                   lastMarkedChunk = -1;
-                  markChunkActiveAndDirty(ncx, ncy, 18);
+                  markChunkActiveAndDirty(tx >> 5, ty >> 5, 28);
                 }
               }
             }
           }
-        }
-
-        if (movedInChunk) {
           chunkDirty[cIdx] = 1;
           anyDirty = true;
-          chunkAwake[cIdx] = Math.min(34, Math.max(awakeLeft, 12));
+          chunkAwake[cIdx] = Math.min(48, Math.max(awakeLeft, 18));
         } else {
           chunkAwake[cIdx] = awakeLeft - 1;
         }
       }
-      // Silence unused helper warning
-      void invTexelM;
     }
 
     // Live wind-driven directional sand transport & natural footprint burial:
@@ -849,7 +965,7 @@ export function createSandTrackField(): SandTrackField {
 
   /**
    * Sculpted sand footprint kernel supporting both immediate (frame 0 / reset) and
-   * smooth progressive heel-to-toe press-in animation.
+   * smooth progressive heel-to-toe press-in animation with organic sole-shaped berm stacking.
    */
   function applyFootstepStamp(
     x: number,
@@ -859,7 +975,8 @@ export function createSandTrackField(): SandTrackField {
     intensity: number,
     seed: number,
     progress: number,
-    incremental: boolean
+    incremental: boolean,
+    stackBoost = 0
   ): void {
     const biasSign = isLeft ? -1 : 1; // -1 = left foot (outer is -lx), +1 = right foot (outer is +lx)
 
@@ -885,8 +1002,9 @@ export function createSandTrackField(): SandTrackField {
     const cx = Math.floor(centerFX);
     const cz = Math.floor(centerFZ);
 
-    const depthScale = 0.64 + intensity * 0.32;
-    const bermHeightBase = 0.36 + intensity * 0.26;
+    const depthScale = 0.60 + intensity * 0.26;
+    // Stepping near existing pushed sand organically stacks a thicker sole-shaped berm (never a detached circle!)
+    const bermHeightBase = (0.24 + intensity * 0.16) * (1.0 + Math.min(0.78, stackBoost));
     const invTexelsPerMeter = 1 / TEXELS_PER_METER;
 
     // Precompute local sole centers & hoisted Gaussian/capsule constants
@@ -919,8 +1037,8 @@ export function createSandTrackField(): SandTrackField {
     const ballPocketZ = ballZ + 0.025 * soleScale;
     const invBallSigmaSq = 1 / ((0.058 * soleScale) * (0.058 * soleScale));
     const invCrestSigmaSq = 1 / (0.22 * 0.22);
-    const sharpInnerScale = 0.34 + intensity * 0.26;
-    const sharpCrestScale = 0.48 + intensity * 0.28;
+    const sharpInnerScale = 0.16 + intensity * 0.14;
+    const sharpCrestScale = 0.42 + intensity * 0.24;
 
     // Heel-to-toe roll envelope for smooth press-in
     const heelAmt = progress >= 1 ? 1 : smoothstep(0.0, 0.58, progress);
@@ -990,24 +1108,22 @@ export function createSandTrackField(): SandTrackField {
               : heelAmt + (ballAmt - heelAmt) * smoothstep(rollZ0, rollZ1, lz);
           if (localPress <= 0.001) continue;
 
-          // Inside pressed sole cavity: soft C1 dry-sand angle-of-repose wall into cupped bed
+          // Smooth concave pressed sole bed (softened wall slope eliminates neon inner-bowl spikes)
           const inDist = -s * invInWall < 1 ? -s * invInWall : 1;
-          const wall = Math.pow(smoothstep(0.0, 1.0, inDist), 0.92);
-          // Slightly deeper heel-strike cup & forefoot push-off pocket
+          const wall = Math.pow(smoothstep(0.0, 1.0, inDist), 1.08);
           const dHz = lz - heelZ;
           const dBz = lz - ballPocketZ;
-          const heelPocket = Math.exp(-(dHz * dHz) * invHeelSigmaSq) * 0.24;
-          const ballPocket = Math.exp(-(dBz * dBz) * invBallSigmaSq) * 0.18;
-          const archFloorLift = archZone * 0.12;
-          const soleMicro = 0.97 + 0.03 * rimNoise(x + wx * 1.9, z + wz * 1.9, seed + 5.1);
+          const heelPocket = Math.exp(-(dHz * dHz) * invHeelSigmaSq) * 0.18;
+          const ballPocket = Math.exp(-(dBz * dBz) * invBallSigmaSq) * 0.14;
+          const archFloorLift = archZone * 0.08;
+          const soleMicro = 0.98 + 0.02 * rimNoise(x + wx * 1.9, z + wz * 1.9, seed + 5.1);
 
           deltaH = -wall * (0.76 + heelPocket + ballPocket - archFloorLift) * depthScale * soleMicro * localPress;
-          compact = Math.min(1, (0.68 + wall * 0.34) * localPress);
-          ao = Math.min(1, (0.54 + heelPocket * 0.85 + ballPocket * 0.6) * wall * depthScale * 1.04 * localPress);
-          // C1-continuous sharpness fading to 0 at s = 0 (zero hard pixel break at lip)
+          compact = Math.min(1, (0.72 + wall * 0.30) * localPress);
+          ao = Math.min(1, (0.60 + heelPocket * 0.75 + ballPocket * 0.55) * wall * depthScale * 1.05 * localPress);
           sharpness =
-            smoothstep(0.0, 0.35, inDist) *
-            Math.max(0, 1.0 - inDist * 1.9) *
+            smoothstep(0.0, 0.40, inDist) *
+            Math.max(0, 1.0 - inDist * 2.1) *
             sharpInnerScale *
             localPress;
         } else {
@@ -1043,6 +1159,24 @@ export function createSandTrackField(): SandTrackField {
     }
   }
 
+  /** Sample average existing raised berm under a stamp footprint so overlapping steps stack organically. */
+  function sampleExistingBerm(x: number, z: number, radius: number): number {
+    const centerFX = fract(x / TRACK_WORLD_SPAN) * TRACK_RES;
+    const centerFZ = fract(z / TRACK_WORLD_SPAN) * TRACK_RES;
+    const cx = Math.floor(centerFX);
+    const cz = Math.floor(centerFZ);
+    const rPx = Math.max(4, Math.round(radius * TEXELS_PER_METER * 0.85));
+    let sumPos = 0;
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) * 0.25;
+      const sx = wrapIndex(cx + Math.round(Math.cos(a) * rPx));
+      const sy = wrapIndex(cz + Math.round(Math.sin(a) * rPx));
+      const h = (data[(sy * TRACK_RES + sx) * 4] - NEUTRAL_H) * (1 / 127.0);
+      if (h > 0.02) sumPos += h;
+    }
+    return Math.min(0.62, (sumPos / 8) * 1.45);
+  }
+
   function allocateStampSlot(): ActiveStamp {
     let oldestIdx = 0;
     let maxElapsed = -1;
@@ -1057,9 +1191,9 @@ export function createSandTrackField(): SandTrackField {
     // Pool full: settle oldest stamp immediately before reusing its slot
     const evicted = activeStamps[oldestIdx];
     if (evicted.kind === 0) {
-      applyFootstepStamp(evicted.x, evicted.z, evicted.heading, evicted.isLeft, evicted.intensity, evicted.seed, 1.0, true);
+      applyFootstepStamp(evicted.x, evicted.z, evicted.heading, evicted.isLeft, evicted.intensity, evicted.seed, 1.0, true, evicted.stackBoost);
     } else {
-      applyCraterStamp(evicted.x, evicted.z, evicted.heading, evicted.radius, evicted.depth, evicted.rimHeight, evicted.seed, 1.0, true);
+      applyCraterStamp(evicted.x, evicted.z, evicted.heading, evicted.radius, evicted.depth, evicted.rimHeight, evicted.seed, 1.0, true, evicted.stackBoost);
     }
     return evicted;
   }
@@ -1074,8 +1208,9 @@ export function createSandTrackField(): SandTrackField {
   ): void {
     stampSeed += 1.37;
     const seed = stampSeed;
+    const stackBoost = sampleExistingBerm(x, z, 0.22);
     if (immediate) {
-      applyFootstepStamp(x, z, heading, isLeft, intensity, seed, 1.0, false);
+      applyFootstepStamp(x, z, heading, isLeft, intensity, seed, 1.0, false, stackBoost);
       return;
     }
     const slot = allocateStampSlot();
@@ -1089,52 +1224,9 @@ export function createSandTrackField(): SandTrackField {
     slot.seed = seed;
     slot.isLeft = isLeft;
     slot.intensity = intensity;
+    slot.stackBoost = stackBoost;
     // Soft initial heel touch on the exact strike frame
-    applyFootstepStamp(x, z, heading, isLeft, intensity, seed, 0.14, true);
-  }
-
-  /**
-   * Volume-conserving outward push & stacking ring so overlapping footsteps and craters
-   * genuinely pile loose sand higher before the angle-of-repose solver cascades it downhill.
-   */
-  function pushRimStack(x: number, z: number, innerR: number, outerR: number, pileAmt: number): void {
-    const pixSpan = Math.ceil(outerR * TEXELS_PER_METER);
-    const centerFX = fract(x / TRACK_WORLD_SPAN) * TRACK_RES;
-    const centerFZ = fract(z / TRACK_WORLD_SPAN) * TRACK_RES;
-    const cx = Math.floor(centerFX);
-    const cz = Math.floor(centerFZ);
-    const invTPM = 1 / TEXELS_PER_METER;
-    const rBand = Math.max(0.02, outerR - innerR);
-    lastMarkedChunk = -1;
-
-    for (let dz = -pixSpan; dz <= pixSpan; dz++) {
-      const ty = wrapIndex(cz + dz);
-      const wz = ((cz + dz + 0.5) - centerFZ) * invTPM;
-      for (let dx = -pixSpan; dx <= pixSpan; dx++) {
-        const wx = ((cx + dx + 0.5) - centerFX) * invTPM;
-        const r = Math.hypot(wx, wz);
-        if (r < innerR || r > outerR) continue;
-        const u = (r - innerR) / rBand;
-        const bell = Math.sin(u * Math.PI);
-        const tx = wrapIndex(cx + dx);
-        const i = ty * TRACK_RES + tx;
-        const p = i * 4;
-        const curH = (data[p] - NEUTRAL_H) * (1 / 127.0);
-        // Only stack onto neutral/existing berms, never plug fresh deep footprint cavities
-        if (curH < -0.05) continue;
-        const add = bell * bell * pileAmt * (curH > 0.04 ? 0.9 : 0.45);
-        const nextH = Math.min(1.0, curH + add);
-        const nextByte = clampByte(Math.round(NEUTRAL_H + nextH * 127));
-        if (nextByte !== data[p]) {
-          data[p] = nextByte;
-          const nextG = clampByte(Math.round(bell * 165));
-          if (nextG > data[p + 1]) data[p + 1] = nextG;
-          const nextA = clampByte(Math.round(bell * 125));
-          if (nextA > data[p + 3]) data[p + 3] = nextA;
-          markChunkActiveAndDirty(tx >> 5, ty >> 5, 32);
-        }
-      }
-    }
+    applyFootstepStamp(x, z, heading, isLeft, intensity, seed, 0.14, true, stackBoost);
   }
 
   /**
@@ -1208,7 +1300,8 @@ export function createSandTrackField(): SandTrackField {
     rimHeight: number,
     seed: number,
     progress: number,
-    incremental: boolean
+    incremental: boolean,
+    stackBoost = 0
   ): void {
     const cosH = Math.cos(heading);
     const sinH = Math.sin(heading);
@@ -1276,10 +1369,10 @@ export function createSandTrackField(): SandTrackField {
           const rise = smoothstep(0.0, 0.32, rt);
           const fall = Math.pow(1.0 - smoothstep(0.24, 1.0, rt), 1.45);
           const lobeBoost = 0.82 + 0.34 * Math.max(0, Math.sin(ang * 7.0 + seed * 2.1));
-          deltaH = rise * fall * 1.26 * rimHeight * lobeBoost * bermAmt;
+          deltaH = rise * fall * 1.26 * rimHeight * (1.0 + Math.min(0.62, stackBoost)) * lobeBoost * bermAmt;
           compact = Math.min(1, (1.0 - rt) * 0.88 * bermAmt);
           ao = Math.max(0, (1.0 - rt * 3.5) * 0.16 * bermAmt);
-          sharpness = smoothstep(0.0, 0.22, rt) * Math.exp(-Math.pow((rt - 0.30) / 0.22, 2)) * 0.68 * bermAmt;
+          sharpness = smoothstep(0.0, 0.22, rt) * Math.exp(-Math.pow((rt - 0.30) / 0.22, 2)) * 0.62 * bermAmt;
         }
 
         writer(wrapIndex(cx + dx), ty, deltaH, compact, ao, sharpness);
@@ -1298,8 +1391,9 @@ export function createSandTrackField(): SandTrackField {
   ): void {
     stampSeed += 2.13;
     const seed = stampSeed;
+    const stackBoost = sampleExistingBerm(x, z, radius * 1.1);
     if (immediate) {
-      applyCraterStamp(x, z, heading, radius, depth, rimHeight, seed, 1.0, false);
+      applyCraterStamp(x, z, heading, radius, depth, rimHeight, seed, 1.0, false, stackBoost);
       return;
     }
     const slot = allocateStampSlot();
@@ -1314,7 +1408,8 @@ export function createSandTrackField(): SandTrackField {
     slot.radius = radius;
     slot.depth = depth;
     slot.rimHeight = rimHeight;
-    applyCraterStamp(x, z, heading, radius, depth, rimHeight, seed, 0.16, true);
+    slot.stackBoost = stackBoost;
+    applyCraterStamp(x, z, heading, radius, depth, rimHeight, seed, 0.16, true, stackBoost);
   }
 
   /**
