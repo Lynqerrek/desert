@@ -412,8 +412,9 @@ vec3 sampleStochasticColorMap(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {
   return c1 * w1 + c2 * w2 + c3 * w3;
 }
 
-vec3 evalMacroNormal(vec2 w, float filterDist) {
-  float eps = clamp(0.18 + filterDist * 0.0038, 0.18, 3.2);
+vec3 evalMacroNormal(vec2 w, float filterDist, float pixelFootprint) {
+  float baseEps = clamp(0.18 + filterDist * 0.0038, 0.18, 3.2);
+  float eps = clamp(max(baseEps, pixelFootprint * 0.55), 0.38, 3.6);
   float hL = sampleDesertHeightDist(w - vec2(eps, 0.0), filterDist);
   float hR = sampleDesertHeightDist(w + vec2(eps, 0.0), filterDist);
   float hD = sampleDesertHeightDist(w - vec2(0.0, eps), filterDist);
@@ -544,8 +545,10 @@ void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  // 1. Crisp analytical macro normal matched to the clipmap level's exact height filter
-  vec3 macroN = evalMacroNormal(worldXZ, vFilterDist);
+  // 1. Crisp analytical macro normal matched to both clipmap level and pixel footprint
+  // so razor-sharp dune crests transition cleanly instead of forming 1px black creases.
+  float pixelFootprint = max(length(dWorldX), length(dWorldY));
+  vec3 macroN = evalMacroNormal(worldXZ, vFilterDist, pixelFootprint);
   float slopeMag = length(macroN.xz);
 
   // Build exact orthonormal wind-aligned surface tangent frame (T, B, macroN)
@@ -564,7 +567,9 @@ void main() {
   float secondaryRippleFade = (1.0 - smoothstep(65.0, 380.0, dist)) * (1.0 - slipFaceMask * 0.72);
   float grainFade = 1.0 - smoothstep(7.0, 52.0, dist);
   float macroColorFade = 1.0 - smoothstep(90.0, 620.0, dist);
-  float pomFade = 1.0 - smoothstep(14.0, 68.0, dist);
+  // Attenuate POM smoothly at extreme grazing curve angles so ridges never pinch into dark seams
+  float grazingPomGuard = smoothstep(0.08, 0.34, abs(Vts.z));
+  float pomFade = (1.0 - smoothstep(14.0, 68.0, dist)) * grazingPomGuard;
 
   float ripplePatch = smoothstep(0.22, 0.78, dValueNoise(worldXZ * 0.019 + vec2(12.3, -8.7)));
 
@@ -640,11 +645,12 @@ void main() {
     priCrestHeight = pr.b;
 
     // 4-step tangent-space relief self-shadowing from exact POM hit toward the low dusk sun
-    if (pomFade > 0.02 && Lts.z > 0.0) {
-      vec2 sunStepUV = (Lts.xy / max(Lts.z, 0.22)) * 0.0046 * 0.28;
+    float sunSlopeFade = smoothstep(0.05, 0.30, Lts.z);
+    if (pomFade > 0.02 && sunSlopeFade > 0.01) {
+      vec2 sunStepUV = (Lts.xy / max(Lts.z, 0.24)) * 0.0046 * 0.28;
       float sunLen = length(sunStepUV);
-      if (sunLen > 0.0045) {
-        sunStepUV *= 0.0045 / sunLen;
+      if (sunLen > 0.0042) {
+        sunStepUV *= 0.0042 / sunLen;
       }
       float maxOcc = 0.0;
       float baseH = pr.b;
@@ -658,11 +664,11 @@ void main() {
           0.24,
           0.24
         ).b;
-        float occ = (sh - baseH - fs * 0.055) * 2.8;
+        float occ = (sh - baseH - fs * 0.06) * 2.5;
         maxOcc = max(maxOcc, occ);
       }
       float layerCast = clamp((0.55 - secondaryHeight) * 0.75 + 0.35, 0.0, 1.0);
-      microSelfShadow = 1.0 - clamp(maxOcc, 0.0, 1.0) * (0.42 + 0.16 * layerCast) * primaryRippleFade * pomFade;
+      microSelfShadow = 1.0 - clamp(maxOcc, 0.0, 1.0) * (0.36 + 0.14 * layerCast) * primaryRippleFade * pomFade * sunSlopeFade;
     }
 
     float layerStackWeight = mix(0.72, 1.14, smoothstep(0.28, 0.82, pr.b));
@@ -692,9 +698,19 @@ void main() {
     sparkleFacet = gr.a * grainFade;
   }
 
+  // Soft-limit combined stacked tangent tilt so overlapping layers never flip N backward on curves
+  vec2 rawPerturb = nAccumTB * 0.68;
+  float pLen = length(rawPerturb);
+  float softLen = pLen / (1.0 + pLen / 0.88);
+  vec2 clampedPerturb = pLen > 0.0001 ? rawPerturb * (softLen / pLen) : vec2(0.0);
   // True tangent-space normal composition onto (T, B, macroN)
-  vec3 microTS = normalize(vec3(nAccumTB.x * 0.68, nAccumTB.y * 0.68, 1.0));
+  vec3 microTS = normalize(vec3(clampedPerturb.x, clampedPerturb.y, 1.0));
   vec3 N = normalize(T * microTS.x + B * microTS.y + macroN * microTS.z);
+  // Prevent micro-normal from dipping beneath geometric silhouette horizon on curved ridges
+  float nBack = dot(N, V);
+  if (nBack < 0.0) {
+    N = normalize(N - V * nBack);
+  }
 
   // 4. Non-repeating regional + micro mineral albedo palette (linear space — exact original)
   float macroTintA = dValueNoise(worldXZ * 0.0028 + vec2(3.1, -9.4));
@@ -745,12 +761,13 @@ void main() {
   float macroShadow = 1.0 - clamp(smoothstep(0.05, 0.96, max(max(occ1, occ2), occ3)), 0.0, 0.89);
   float totalShadow = macroShadow * microSelfShadow;
 
-  // Stacked crevice AO darkens deep inter-ripple valleys
+  // Stacked crevice AO darkens deep inter-ripple valleys (clamped [0, 1] to prevent extrapolation!)
   float hemiAO = clamp(0.66 + 0.34 * macroN.y * (0.65 + 0.35 * altNorm), 0.50, 1.0);
+  float aoWeight = clamp(primaryRippleFade * 0.72 + secondaryRippleFade * 0.28, 0.0, 1.0);
   float stackedAO = mix(
     1.0,
-    (0.72 + 0.32 * rippleHeight) * (0.86 + 0.16 * secondaryHeight) * (0.92 + 0.10 * grainHeight),
-    primaryRippleFade * 0.76 + secondaryRippleFade * 0.34
+    (0.76 + 0.24 * rippleHeight) * (0.88 + 0.12 * secondaryHeight) * (0.94 + 0.06 * grainHeight),
+    aoWeight
   );
 
   // Direct dusk sun light (energy-conserving Oren-Nayar diffuse + Cook-Torrance GGX specular)
@@ -769,7 +786,8 @@ void main() {
   vec3 sunColor = vec3(2.65, 1.12, 0.44);
   float orenDiff = orenNayarDiffuse(N, L, V, roughness);
 
-  vec3 directDiffuse = baseAlbedo * kD * orenDiff * sunColor * totalShadow * stackedAO;
+  // Apply stackedAO only to ambient irradiance (not double-darkening direct sunlit curves)
+  vec3 directDiffuse = baseAlbedo * kD * orenDiff * sunColor * totalShadow;
   vec3 directSpec = ggxSpec * NdotL * sunColor * totalShadow * 1.18;
 
   // Indirect dusk twilight IBL (cool indigo-mauve sky fill + warm sand bounce + grazing Fresnel sky sheen)
