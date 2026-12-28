@@ -1,0 +1,122 @@
+/**
+ * Minimal procedural desert dusk wind soundscape (100% Web Audio API, zero external assets).
+ * Generates soft, slow-breathing filtered air across open sand dunes.
+ */
+export class DesertWindAudio {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private lfoOsc: OscillatorNode | null = null;
+  private lfoOsc2: OscillatorNode | null = null;
+  private active = false;
+
+  private ensureContext(): void {
+    if (this.ctx) return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const bufferSize = ctx.sampleRate * 4;
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+
+    // Smooth brown/pink blend noise for natural wide desert wind
+    let lastOut = 0;
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.95 * b2 + white * 0.048;
+      lastOut = (lastOut + 0.02 * white) / 1.02;
+      data[i] = (b0 + b1 + b2 + lastOut * 2.2) * 0.55;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer;
+    src.loop = true;
+
+    // Primary low sweeping rush
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 340;
+    lp.Q.value = 0.65;
+
+    // Subtle whistling dune crest harmonic band
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 520;
+    bp.Q.value = 2.4;
+
+    const bpGain = ctx.createGain();
+    bpGain.gain.value = 0.14;
+
+    const lfo1 = ctx.createOscillator();
+    lfo1.type = 'sine';
+    lfo1.frequency.value = 0.075;
+    const lfo1Gain = ctx.createGain();
+    lfo1Gain.gain.value = 165;
+    lfo1.connect(lfo1Gain);
+    lfo1Gain.connect(lp.frequency);
+
+    const lfo2 = ctx.createOscillator();
+    lfo2.type = 'sine';
+    lfo2.frequency.value = 0.11;
+    const lfo2Gain = ctx.createGain();
+    lfo2Gain.gain.value = 180;
+    lfo2.connect(lfo2Gain);
+    lfo2Gain.connect(bp.frequency);
+
+    const master = ctx.createGain();
+    master.gain.value = 0.0;
+
+    src.connect(lp);
+    lp.connect(master);
+    src.connect(bp);
+    bp.connect(bpGain);
+    bpGain.connect(master);
+    master.connect(ctx.destination);
+
+    src.start();
+    lfo1.start();
+    lfo2.start();
+
+    this.ctx = ctx;
+    this.masterGain = master;
+    this.lfoOsc = lfo1;
+    this.lfoOsc2 = lfo2;
+  }
+
+  public setEnabled(enabled: boolean): boolean {
+    this.active = enabled;
+    if (enabled) {
+      this.ensureContext();
+      if (this.ctx && this.masterGain) {
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(0.42, now, 0.45);
+      }
+    } else if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(0.0, now, 0.3);
+    }
+    return this.active;
+  }
+
+  public dispose(): void {
+    try {
+      this.lfoOsc?.stop();
+      this.lfoOsc2?.stop();
+      this.ctx?.close().catch(() => {});
+    } catch {
+      // Ignore already-closed audio context errors
+    }
+    this.ctx = null;
+    this.masterGain = null;
+  }
+}
