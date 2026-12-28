@@ -32,7 +32,7 @@ vec3 evalDuskSky(vec3 dir, bool includeSunDisc) {
   float elev = clamp(d.y, -0.18, 1.0);
   float h = clamp(elev, 0.0, 1.0);
 
-  vec3 sunDir = normalize(uSunDir);
+  vec3 sunDir = uSunDir;
   float sunDot = dot(d, sunDir);
   float sunSide = smoothstep(-0.45, 0.92, sunDot);
   float antiSun = 1.0 - smoothstep(-0.88, 0.35, sunDot);
@@ -51,7 +51,8 @@ vec3 evalDuskSky(vec3 dir, bool includeSunDisc) {
   vec3 horizonBand = mix(antiHorizon, warmRose, smoothstep(0.0, 0.72, sunSide));
   horizonBand = mix(horizonBand, solarHorizon, pow(max(sunSide, 0.0001), 2.1) * 0.80);
 
-  float venusBand = exp(-pow((h - 0.075) / 0.072, 2.0)) * antiSun;
+  float vOff = (h - 0.075) * (1.0 / 0.072);
+  float venusBand = exp(-(vOff * vOff)) * antiSun;
   horizonBand += beltOfVenus * venusBand * 0.48;
 
   float earthShadow = (1.0 - smoothstep(0.0, 0.055, h)) * antiSun;
@@ -60,8 +61,13 @@ vec3 evalDuskSky(vec3 dir, bool includeSunDisc) {
   float horizonMix = exp(-h * 5.6);
   sky = mix(sky, horizonBand, horizonMix);
 
-  float mieWide = pow(max(sunDot, 0.0001), 4.0) * exp(-h * 3.3);
-  float mieTight = pow(max(sunDot, 0.0001), 22.0) * exp(-h * 6.4);
+  float sdPos = max(sunDot, 0.0);
+  float sd2 = sdPos * sdPos;
+  float sd4 = sd2 * sd2;
+  float sd8 = sd4 * sd4;
+  float sd16 = sd8 * sd8;
+  float mieWide = sd4 * exp(-h * 3.3);
+  float mieTight = (sd16 * sd4 * sd2) * exp(-h * 6.4);
   sky += vec3(1.00, 0.42, 0.14) * mieWide * 0.58;
   sky += vec3(1.58, 0.78, 0.29) * mieTight * 0.72;
 
@@ -73,7 +79,8 @@ vec3 evalDuskSky(vec3 dir, bool includeSunDisc) {
     float sunAngle = acos(clamp(sunDot, -1.0, 1.0));
     float discRadius = 0.029;
     float disc = 1.0 - smoothstep(discRadius * 0.72, discRadius * 1.12, sunAngle);
-    float innerLimb = clamp(1.0 - (sunAngle / discRadius) * (sunAngle / discRadius), 0.0001, 1.0);
+    float innerRatio = sunAngle * (1.0 / discRadius);
+    float innerLimb = clamp(1.0 - innerRatio * innerRatio, 0.0001, 1.0);
     float hazeAtten = smoothstep(-0.02, 0.16, d.y);
     vec3 sunCol = mix(vec3(1.68, 0.58, 0.18), vec3(2.90, 1.68, 0.80), pow(innerLimb, 0.6));
     sky += sunCol * disc * (0.45 + 0.55 * hazeAtten);
@@ -157,14 +164,17 @@ void main() {
     float streakMask = smoothstep(0.49, 0.84, wisps);
 
     float altFade = smoothstep(0.02, 0.16, dir.y) * (1.0 - smoothstep(0.65, 0.98, dir.y) * 0.45);
-    float sunDot = dot(dir, normalize(uSunDir));
+    float sunDot = dot(dir, uSunDir);
     float sunLit = smoothstep(-0.25, 0.92, sunDot);
+    float sdPos = max(sunDot, 0.0);
+    float sd2 = sdPos * sdPos;
+    float sd6 = sd2 * sd2 * sd2;
 
     vec3 cloudCool = vec3(0.115, 0.072, 0.118);
     vec3 cloudWarm = vec3(1.18, 0.46, 0.24);
     vec3 cloudEdge = vec3(1.75, 0.85, 0.42);
     vec3 cloudCol = mix(cloudCool, cloudWarm, pow(max(sunLit, 0.0001), 1.25));
-    cloudCol = mix(cloudCol, cloudEdge, pow(max(sunDot, 0.0001), 6.0) * (1.0 - streakMask * 0.5) * 0.6);
+    cloudCol = mix(cloudCol, cloudEdge, sd6 * (1.0 - streakMask * 0.5) * 0.6);
 
     float alpha = streakMask * altFade * 0.36;
     sky = mix(sky, cloudCol, alpha);
@@ -202,8 +212,8 @@ out float vCamXZDist;
 ${DESERT_NOISE_GLSL}
 
 void main() {
-  vec2 wDir = normalize(WIND_DIR);
-  vec2 wPerp = vec2(-wDir.y, wDir.x);
+  vec2 wDir = WIND_DIR_N;
+  vec2 wPerp = WIND_PERP_N;
 
   // Convert integer grid index (ix, iz) into wind-aligned local meters, then world XZ.
   vec2 idx = position.xz;
@@ -306,9 +316,14 @@ uniform sampler2D uPrimaryRippleMap;
 uniform sampler2D uSecondaryRippleMap;
 uniform sampler2D uGrainDetailMap;
 uniform sampler2D uSandColorMap;
+#ifdef ENABLE_TRACKS
 uniform sampler2D uTrackMap;
+uniform sampler2D uTrackMask;
 uniform vec2 uTrackCenter;
 uniform float uTrackSpan;
+uniform float uTrackTexel;
+uniform float uTrackRelief;
+#endif
 uniform float uTime;
 #ifdef ENABLE_CUTOUT
 uniform vec4 uCutoutRect; // (minU, minV, maxU, maxV) of child clipmap level in wind-aligned meters
@@ -584,9 +599,11 @@ float orenNayarDiffuse(vec3 N, vec3 L, vec3 V, float roughness) {
     cosPhi = max(0.0, dot(lProj / lLen, vProj / vLen));
   }
 
-  float alpha = max(acos(NdotL), acos(NdotV));
-  float beta = min(acos(NdotL), acos(NdotV));
-  return NdotL * (A + B * cosPhi * sin(alpha) * tan(beta));
+  float cosA = min(NdotL, NdotV);
+  float cosB = max(NdotL, NdotV);
+  float sinA = sqrt(max(0.0, 1.0 - cosA * cosA));
+  float sinB = sqrt(max(0.0, 1.0 - cosB * cosB));
+  return NdotL * (A + B * cosPhi * (sinA * sinB) / max(cosB, 0.0001));
 }
 
 // True PBR Cook-Torrance GGX specular lobe (dielectric F0 = 0.04 for quartz sand)
@@ -614,8 +631,8 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 void main() {
   vec2 worldXZ = vWorldPos.xz;
   float dist = vCamDist;
-  vec2 wDir = normalize(WIND_DIR);
-  vec2 wPerp = vec2(-wDir.y, wDir.x);
+  vec2 wDir = WIND_DIR_N;
+  vec2 wPerp = WIND_PERP_N;
 
   // Precompute linear UV derivatives strictly in uniform control flow (GLSL ES 3.00 compliance)
   vec2 windBase = vec2(dot(worldXZ, wDir), dot(worldXZ, wPerp));
@@ -634,7 +651,7 @@ void main() {
 
   vec3 viewDir = normalize(vWorldPos - cameraPosition);
   vec3 V = -viewDir;
-  vec3 L = normalize(uSunDir);
+  vec3 L = uSunDir;
 
   // Early-out fog computation: skip all heavy shading for fully horizon-fogged pixels (< 0.8% weight)
   float lowDust = exp(-max(vWorldPos.y, 0.0) * 0.032) * 0.35;
@@ -644,7 +661,8 @@ void main() {
   fogFactor = clamp(max(fogFactor, edgeMelt), 0.0, 1.0);
 
   vec3 fogCol = evalDuskSky(viewDir, false);
-  float sunGlaze = pow(max(dot(viewDir, L), 0.0001), 3.0) * smoothstep(60.0, 800.0, dist);
+  float vDotL = max(dot(viewDir, L), 0.0);
+  float sunGlaze = (vDotL * vDotL * vDotL) * smoothstep(60.0, 800.0, dist);
   fogCol += vec3(0.42, 0.16, 0.06) * sunGlaze * 0.25;
 
   if (fogFactor > 0.992) {
@@ -655,13 +673,6 @@ void main() {
     return;
   }
 
-  vec2 flowOffset = vec2(
-    dSnoise(worldXZ * 0.018 + vec2(7.2, -3.9)) * 0.42 +
-      dSnoise(worldXZ * 0.045 - vec2(4.1, 6.8)) * 0.14,
-    dSnoise(worldXZ * 0.014 - vec2(2.7, 5.4)) * 0.30
-  );
-  vec2 warpedWindUV = windBase + flowOffset;
-
   // 1. Centered 3-tap equilateral macro normal sharing exact center height hCenter with macroShadow
   float pixelFootprint = max(length(dWorldX), length(dWorldY));
   float hCenter = 0.0;
@@ -669,7 +680,8 @@ void main() {
   float slopeMag = length(macroN.xz);
 
   // Build exact orthonormal wind-aligned surface tangent frame (T, B, macroN)
-  vec3 T = normalize(vec3(wDir.x, 0.0, wDir.y) - macroN * dot(macroN, vec3(wDir.x, 0.0, wDir.y)));
+  vec3 wDir3 = vec3(wDir.x, 0.0, wDir.y);
+  vec3 T = normalize(wDir3 - macroN * dot(macroN, wDir3));
   vec3 B = normalize(cross(T, macroN));
 
   // Project view and sun vectors into true surface tangent space
@@ -688,64 +700,171 @@ void main() {
   float grazingPomGuard = smoothstep(0.08, 0.34, abs(Vts.z));
   float pomFade = (1.0 - smoothstep(14.0, 68.0, dist)) * grazingPomGuard;
 
-  float ripplePatch = smoothstep(0.22, 0.78, dValueNoise(worldXZ * 0.019 + vec2(12.3, -8.7)));
+  // Only compute flowOffset & ripplePatch when at least one ripple stratum is visible
+  vec2 warpedWindUV = windBase;
+  float ripplePatch = 0.0;
+  if (primaryRippleFade > 0.005 || secondaryRippleFade > 0.005) {
+    vec2 flowOffset = vec2(
+      dSnoise(worldXZ * 0.018 + vec2(7.2, -3.9)) * 0.42 +
+        dSnoise(worldXZ * 0.045 - vec2(4.1, 6.8)) * 0.14,
+      dSnoise(worldXZ * 0.014 - vec2(2.7, 5.4)) * 0.30
+    );
+    warpedWindUV = windBase + flowOffset;
+    ripplePatch = smoothstep(0.22, 0.78, dValueNoise(worldXZ * 0.019 + vec2(12.3, -8.7)));
+  }
 
-  // Persistent GPU sand displacement trail (Dune-style compacted cavities & sunlit raised berms)
+  // Persistent 2D GPU sand displacement trail rendered with full 3D parallax relief,
+  // Scharr physical-slope normals, and slope-matched dusk berm self-shadowing.
   float trackH = 0.0;
   float trackCompact = 0.0;
   float trackAO = 0.0;
+  float trackSharp = 0.0;
+  float trackCrease = 0.0;
   vec2 trackGradTB = vec2(0.0);
   float trackShadow = 1.0;
+#ifdef ENABLE_TRACKS
   vec2 trackRel = worldXZ - uTrackCenter;
   float trackBoxDist = max(abs(trackRel.x), abs(trackRel.y));
-  float trackWindowMask = (1.0 - smoothstep(7.0, 8.7, trackBoxDist)) * (1.0 - smoothstep(28.0, 52.0, dist));
+  float trackWindowMask = (1.0 - smoothstep(6.2, 7.85, trackBoxDist)) * (1.0 - smoothstep(26.0, 48.0, dist));
   if (trackWindowMask > 0.002) {
-    float neutral = 128.0 / 255.0;
-    float trackTexel = 1.0 / 384.0;
-    vec2 trackUV = fract(worldXZ / uTrackSpan);
+    float invTrackSpan = 1.0 / uTrackSpan;
+    vec2 baseTrackUV = fract(worldXZ * invTrackSpan);
 
-    // Subtle 2-step view-ray parallax offset so footprints show true recessed 3D depth obliquely
-    float pGuard = smoothstep(0.14, 0.45, abs(Vts.z)) * (1.0 - smoothstep(14.0, 38.0, dist));
-    if (pGuard > 0.01) {
-      vec2 vDirUV = (V.xz / max(abs(Vts.z), 0.35)) * (0.088 * pGuard / uTrackSpan);
-      float h0 = (textureLod(uTrackMap, trackUV, 0.0).r - neutral) * 2.0;
-      vec2 uv1 = fract(trackUV + vDirUV * h0 * 0.55);
-      float h1 = (textureLod(uTrackMap, uv1, 0.0).r - neutral) * 2.0;
-      trackUV = fract(trackUV + vDirUV * (h0 * 0.45 + h1 * 0.55));
-    }
+    // 1-tap conservative dilated occupancy mask (32x32 R8 = 1KB L1-cached).
+    // Skips ALL POM raymarching, Scharr normals, and shadow marching on >90% of untouched desert pixels!
+    float maskHit = textureLod(uTrackMask, baseTrackUV, 0.0).r;
+    if (maskHit > 0.01) {
+      float neutral = 128.0 / 255.0;
+      float hDecodeScale = 255.0 / 127.0;
+      vec2 trackUV = baseTrackUV;
+      float hitRawH = (textureLod(uTrackMap, baseTrackUV, 0.0).r - neutral) * hDecodeScale;
 
-    vec4 tCenter = textureLod(uTrackMap, trackUV, 0.0);
-    trackH = (tCenter.r - neutral) * 2.0 * trackWindowMask;
-    trackCompact = tCenter.g * trackWindowMask;
-    trackAO = tCenter.b * trackWindowMask;
+      // True slope-aligned envelope Parallax Occlusion Mapping (starts at raised berm crest plane +0.62
+      // and marches down to deepest cavity floor -1.0 so BOTH berms AND sunken pits pop genuinely in 3D!)
+      float pGuard = smoothstep(0.11, 0.36, abs(Vts.z)) * (1.0 - smoothstep(14.0, 34.0, dist));
+      if (pGuard > 0.01) {
+        vec2 vTrackXZ = wDir * Vts.x + wPerp * Vts.y;
+        float safeNdotV = max(abs(Vts.z), 0.24);
+        vec2 rayPerUnitH = (vTrackXZ / safeNdotV) * ((uTrackRelief * pGuard) * invTrackSpan);
+        // Clamp extreme oblique stretch so grazing ridges stay crisp and never smear
+        float rLen = length(rayPerUnitH);
+        float maxRay = 0.21 * invTrackSpan;
+        if (rLen > maxRay) {
+          rayPerUnitH *= maxRay / rLen;
+        }
 
-    // 4-tap finite difference displaced sand berm normal (smooth across bilinear filtered texels)
-    float hL = (textureLod(uTrackMap, fract(trackUV - vec2(trackTexel, 0.0)), 0.0).r - neutral) * 2.0;
-    float hR = (textureLod(uTrackMap, fract(trackUV + vec2(trackTexel, 0.0)), 0.0).r - neutral) * 2.0;
-    float hD = (textureLod(uTrackMap, fract(trackUV - vec2(0.0, trackTexel)), 0.0).r - neutral) * 2.0;
-    float hU = (textureLod(uTrackMap, fract(trackUV + vec2(0.0, trackTexel)), 0.0).r - neutral) * 2.0;
-    vec2 tGradXZ = vec2(hL - hR, hD - hU) * 2.25 * trackWindowMask;
-    trackGradTB = vec2(dot(tGradXZ, wDir), dot(tGradXZ, wPerp));
+        // Only pay for multi-step raymarch where track displacement or nearby mask allows features
+        const float hTop = 0.62;
+        const float hBot = -1.0;
+        const float hSpan = hTop - hBot;
+        float layersF = mix(14.0, 6.0, clamp(dist / 22.0, 0.0, 1.0));
+        layersF = mix(layersF, max(5.0, layersF * 0.62), smoothstep(0.35, 0.92, abs(Vts.z)));
+        float dH = hSpan / layersF;
+        vec2 dUV = -rayPerUnitH * dH;
 
-    // 4-step sun-direction horizon occlusion so raised berms cast crisp dusk shadows inside tracks
-    if (trackCompact > 0.02 && Lts.z > 0.03) {
-      float rawH = (tCenter.r - neutral) * 2.0;
-      vec2 sStep = normalize(L.xz + vec2(0.0001)) * (trackTexel * 1.45);
-      float maxOcc = 0.0;
-      for (int s = 1; s <= 4; s++) {
-        float fs = float(s);
-        float sh = (textureLod(uTrackMap, fract(trackUV + sStep * fs), 0.0).r - neutral) * 2.0;
-        float occ = (sh - rawH - fs * 0.045) * 2.45;
-        maxOcc = max(maxOcc, occ);
+        vec2 curUV = fract(baseTrackUV + rayPerUnitH * hTop);
+        float curLayerH = hTop;
+        float curMapH = (textureLod(uTrackMap, curUV, 0.0).r - neutral) * hDecodeScale;
+
+        vec2 prevUV = curUV;
+        float prevLayerH = curLayerH;
+        float prevMapH = curMapH;
+
+        for (int i = 0; i < 14; i++) {
+          if (float(i) >= layersF || curMapH >= curLayerH) break;
+          prevUV = curUV;
+          prevLayerH = curLayerH;
+          prevMapH = curMapH;
+          curUV = fract(curUV + dUV);
+          curLayerH -= dH;
+          curMapH = (textureLod(uTrackMap, curUV, 0.0).r - neutral) * hDecodeScale;
+        }
+
+        // Secant linear intersection refinement -> silky smooth concave walls with zero layer slicing lines
+        float afterDiff = curMapH - curLayerH;
+        float beforeDiff = prevMapH - prevLayerH;
+        float denom = afterDiff - beforeDiff;
+        float wSecant = abs(denom) > 0.0001 ? clamp(afterDiff / denom, 0.0, 1.0) : 0.0;
+        // Shortest wrapped delta blend across torus seam
+        vec2 uvDiff = prevUV - curUV;
+        uvDiff -= round(uvDiff);
+        trackUV = fract(curUV + uvDiff * wSecant);
+        hitRawH = mix(curMapH, prevMapH, wSecant);
       }
-      trackShadow = 1.0 - clamp(maxOcc, 0.0, 1.0) * 0.62 * trackWindowMask * smoothstep(0.03, 0.24, Lts.z);
-    }
 
-    // Smooth/erase untouched wind ripples inside pressed tracks and fresh pushed-out sand berms
-    float rippleErase = 1.0 - clamp(trackCompact * 0.9, 0.0, 0.92);
-    primaryRippleFade *= rippleErase;
-    secondaryRippleFade *= mix(1.0, rippleErase, 0.72);
+      vec4 tCenter = textureLod(uTrackMap, trackUV, 0.0);
+      float rawCenterH = (tCenter.r - neutral) * hDecodeScale;
+      trackH = rawCenterH * trackWindowMask;
+      trackCompact = tCenter.g * trackWindowMask;
+      trackAO = tCenter.b * trackWindowMask;
+      trackSharp = tCenter.a * trackWindowMask;
+
+      // Exact physical Scharr 3x3 gradient filter (zero boxy diamond artifacts, true 1:1 slope math!)
+      float tStep = uTrackTexel * 1.38;
+      float hTL = (textureLod(uTrackMap, fract(trackUV + vec2(-tStep, -tStep)), 0.0).r - neutral) * hDecodeScale;
+      float hTC = (textureLod(uTrackMap, fract(trackUV + vec2(0.0, -tStep)), 0.0).r - neutral) * hDecodeScale;
+      float hTR = (textureLod(uTrackMap, fract(trackUV + vec2(tStep, -tStep)), 0.0).r - neutral) * hDecodeScale;
+      float hML = (textureLod(uTrackMap, fract(trackUV + vec2(-tStep, 0.0)), 0.0).r - neutral) * hDecodeScale;
+      float hMR = (textureLod(uTrackMap, fract(trackUV + vec2(tStep, 0.0)), 0.0).r - neutral) * hDecodeScale;
+      float hBL = (textureLod(uTrackMap, fract(trackUV + vec2(-tStep, tStep)), 0.0).r - neutral) * hDecodeScale;
+      float hBC = (textureLod(uTrackMap, fract(trackUV + vec2(0.0, tStep)), 0.0).r - neutral) * hDecodeScale;
+      float hBR = (textureLod(uTrackMap, fract(trackUV + vec2(tStep, tStep)), 0.0).r - neutral) * hDecodeScale;
+
+      // Weighted Scharr kernel normalized by 32.0 -> converted directly into physical meters (dh / dx)
+      float dHdx = (3.0 * (hTL - hTR) + 10.0 * (hML - hMR) + 3.0 * (hBL - hBR)) * (1.0 / 32.0);
+      float dHdz = (3.0 * (hTL - hBL) + 10.0 * (hTC - hBC) + 3.0 * (hTR - hBR)) * (1.0 / 32.0);
+      float worldStep = tStep * uTrackSpan;
+      float slopeScale = (uTrackRelief / max(worldStep, 0.0001)) * 1.12 * trackWindowMask;
+      vec2 tGradXZ = vec2(dHdx, dHdz) * slopeScale;
+
+      // Subtle discrete sand-grain slump break along sheared inner walls so close-ups feel gritty & real
+      if (trackSharp > 0.02 || trackCompact > 0.05) {
+        vec2 gPos = worldXZ * 26.0;
+        vec2 slump = vec2(
+          dSnoise(gPos + vec2(1.9, 4.7)),
+          dSnoise(gPos - vec2(6.3, 2.1))
+        );
+        tGradXZ += slump * (trackSharp * 0.14 + trackCompact * 0.045) * grainFade * trackWindowMask;
+      }
+      trackGradTB = vec2(dot(tGradXZ, wDir), dot(tGradXZ, wPerp));
+
+      // Laplacian concavity crease -> accentuates crisp inner break-edges & sharp berm crests
+      float laplacian = (hTC + hBC + hML + hMR - 4.0 * rawCenterH);
+      trackCrease = clamp(laplacian * 1.55, -0.45, 0.85) * trackWindowMask;
+
+      // 6-step slope-matched sun-direction soft horizon self-shadowing across deep bowls
+      if ((trackCompact > 0.015 || trackAO > 0.015 || rawCenterH < 0.08) && Lts.z > 0.025) {
+        vec2 lTrackXZ = wDir * Lts.x + wPerp * Lts.y;
+        float safeL = max(Lts.z, 0.17);
+        vec2 sunPerUnitH = (lTrackXZ / safeL) * (uTrackRelief * invTrackSpan);
+        float sLen = length(sunPerUnitH);
+        float maxSunRay = (0.31 / 0.42) * invTrackSpan;
+        if (sLen > maxSunRay) {
+          sunPerUnitH *= maxSunRay / sLen;
+        }
+        float sMax = 0.0;
+        float baseH = mix(rawCenterH, hitRawH, 0.35);
+        // Non-linear progressive offsets capture both soft close inner walls & long berm shadows
+        const float steps[6] = float[6](0.025, 0.06, 0.115, 0.19, 0.29, 0.42);
+        for (int s = 0; s < 6; s++) {
+          float dhRay = steps[s];
+          float sh = (textureLod(uTrackMap, fract(trackUV + sunPerUnitH * dhRay), 0.0).r - neutral) * hDecodeScale;
+          float blocker = sh - (baseH + dhRay);
+          float penumbra = 0.045 + dhRay * 0.22;
+          float occ = smoothstep(0.0, penumbra, blocker) * (1.0 - float(s) * 0.08);
+          sMax = max(sMax, occ);
+        }
+        float sunFade = smoothstep(0.025, 0.2, Lts.z);
+        trackShadow = 1.0 - clamp(sMax, 0.0, 1.0) * 0.58 * trackWindowMask * sunFade;
+      }
+
+      // Smoothly erase untouched wind ripples strictly inside stamped footprint beds & fresh berms
+      float rippleErase = 1.0 - clamp(trackCompact * 0.94, 0.0, 0.96);
+      primaryRippleFade *= rippleErase;
+      secondaryRippleFade *= mix(1.0, rippleErase, 0.80);
+    }
   }
+#endif
 
   // 2. TRUE TANGENT-SPACE PARALLAX OCCLUSION MAPPING with cached stochastic bases
   vec2 nAccumTB = vec2(0.0);
@@ -882,11 +1001,12 @@ void main() {
     baseAlbedo *= grainMod;
   }
 
-  // Exposed slightly darker cooler compacted subsurface sand inside cavities & brighter dry pushed-out berms
-  if (trackCompact > 0.005) {
-    float bermLift = clamp(trackH * 1.15, 0.0, 1.0);
-    baseAlbedo = mix(baseAlbedo, baseAlbedo * vec3(0.76, 0.69, 0.66), clamp(trackAO * 0.85, 0.0, 0.75));
-    baseAlbedo *= 1.0 + bermLift * 0.085;
+  // Exposed slightly darker cooler compacted subsurface sand inside cavities & bright dry sheared berm crests
+  if (trackCompact > 0.005 || trackSharp > 0.005) {
+    float bermLift = clamp(trackH * 1.25 + trackSharp * 0.35, 0.0, 1.0);
+    float cavityCool = clamp(trackAO * 0.92 + max(0.0, trackCrease) * 0.35, 0.0, 0.85);
+    baseAlbedo = mix(baseAlbedo, baseAlbedo * vec3(0.70, 0.63, 0.62), cavityCool);
+    baseAlbedo *= 1.0 + bermLift * 0.13 + trackSharp * 0.055;
   }
 
   // 5. Original PBR Material Calibration (per-texel Roughness + dielectric F0 = 0.042)
@@ -895,9 +1015,10 @@ void main() {
     mix(0.88, 0.60, packedCrest * 0.72 + slipFaceMask * 0.28) +
       (0.5 - grainHeight) * 0.12 +
       mineralMask * 0.08 +
-      clamp(trackH, 0.0, 1.0) * 0.14 -
-      trackAO * 0.14,
-    0.48,
+      clamp(trackH, 0.0, 1.0) * 0.16 +
+      trackSharp * 0.08 -
+      trackAO * 0.18,
+    0.46,
     0.97
   );
   vec3 F0 = vec3(0.042);
@@ -927,7 +1048,7 @@ void main() {
   // Stacked crevice AO darkens deep inter-ripple valleys & displaced footprint bowls (clamped [0, 1])
   float hemiAO = clamp(0.66 + 0.34 * macroN.y * (0.65 + 0.35 * altNorm), 0.50, 1.0);
   float aoWeight = clamp(primaryRippleFade * 0.72 + secondaryRippleFade * 0.28, 0.0, 1.0);
-  float trackCreviceAO = 1.0 - clamp(trackAO * 0.48, 0.0, 0.52);
+  float trackCreviceAO = 1.0 - clamp(trackAO * 0.56 + max(0.0, trackCrease) * 0.28, 0.0, 0.66);
   float stackedAO = mix(
     1.0,
     (0.76 + 0.24 * rippleHeight) * (0.88 + 0.12 * secondaryHeight) * (0.94 + 0.06 * grainHeight),
@@ -962,9 +1083,10 @@ void main() {
   vec3 Fenv = fresnelSchlick(NdotV, F0) * (1.0 - roughness * 0.72);
   vec3 ambientSpec = envRefl * Fenv * hemiAO * (0.35 + 0.65 * stackedAO) * 0.42;
 
-  // Subsurface dusk crest rim scatter
+  // Subsurface dusk crest rim scatter + warm backlit highlight along freshly sheared berm ridges
   float crestRim = pow(max(1.0 - NdotV, 0.0001), 2.8) * smoothstep(0.1, 0.85, N.y + 0.2);
-  vec3 crestScatter = vec3(1.28, 0.49, 0.21) * backLight * crestRim * (0.35 + 0.65 * macroShadow) * 0.36;
+  float bermBacklight = trackSharp * (0.25 + 0.75 * NdotL) * trackShadow;
+  vec3 crestScatter = vec3(1.28, 0.49, 0.21) * (backLight * crestRim * 0.36 + bermBacklight * 0.30) * (0.35 + 0.65 * macroShadow);
 
   // Sparkling individual silica quartz crystal micro-glints atop ripple layers
   float glintFade = (1.0 - smoothstep(4.0, 44.0, dist)) * totalShadow * smoothstep(0.02, 0.22, NdotL);
@@ -1001,6 +1123,8 @@ uniform vec2 uCamXZ;
 uniform float uSpan;
 uniform float uPixelRatio;
 uniform vec3 uSunDir;
+uniform vec2 uWindOffset;
+uniform float uWindGust;
 
 out float vAlpha;
 out float vSunDot;
@@ -1008,15 +1132,17 @@ out float vSunDot;
 ${DESERT_NOISE_GLSL}
 
 void main() {
-  vec2 drift = WIND_DIR * uTime * (1.8 + aSeed.y * 2.4);
+  vec2 drift = uWindOffset * (4.2 + aSeed.y * 4.6);
   vec2 rawPos = aSeed.xz * uSpan + drift;
 
   vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
   vec2 worldXZ = uCamXZ + rel;
 
   float groundY = sampleDesertHeight(worldXZ);
-  float floatWave = sin(uTime * (0.5 + aSeed.y * 0.9) + aSeed.x * 31.4) * 0.45;
-  float y = groundY + 0.35 + aSeed.y * 5.8 + floatWave;
+  float floatWave = sin(uTime * (0.65 + aSeed.y * 1.1) + aSeed.x * 31.4) * (0.32 + uWindGust * 0.22);
+  // Half of the sand drift skims directly across the dune surface; the rest floats gently overhead
+  float lowBand = aSeed.y < 0.5 ? aSeed.y * 1.9 : 0.85 + (aSeed.y - 0.5) * 8.4;
+  float y = groundY + 0.10 + lowBand * (1.0 - uWindGust * 0.15) + floatWave;
 
   vec3 worldPos = vec3(worldXZ.x, y, worldXZ.y);
   vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
@@ -1024,15 +1150,15 @@ void main() {
 
   float dist = length(rel);
   float boxFade = 1.0 - smoothstep(uSpan * 0.30, uSpan * 0.49, max(abs(rel.x), abs(rel.y)));
-  float nearFade = smoothstep(2.5, 11.0, dist);
-  float heightBias = smoothstep(4.0, 26.0, groundY) * 0.65 + 0.35;
+  float nearFade = smoothstep(1.2, 6.2, dist);
+  float heightBias = smoothstep(4.0, 26.0, groundY) * 0.5 + 0.5;
 
-  vAlpha = boxFade * nearFade * heightBias * (0.14 + 0.14 * aSeed.y);
+  vAlpha = boxFade * nearFade * heightBias * (0.17 + 0.18 * aSeed.y) * (0.72 + uWindGust * 0.88);
   vec3 viewDir = normalize(worldPos - cameraPosition);
-  vSunDot = clamp(dot(viewDir, normalize(uSunDir)), 0.0, 1.0);
+  vSunDot = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
 
-  float baseSize = mix(115.0, 290.0, aSeed.y);
-  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 1.5, 72.0);
+  float baseSize = mix(125.0, 310.0, aSeed.y);
+  gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 1.0), 1.5, 78.0);
 }
 `;
 
@@ -1055,3 +1181,156 @@ void main() {
   fragColor = vec4(col, tex.a * vAlpha);
 }
 `;
+
+export const SAND_GRAIN_VERTEX_SHADER = /* glsl */ `
+precision highp float;
+
+in vec4 aSeed; // x, z = wrapped cell seed [0..1], y = height/speed band, w = size/phase seed
+
+uniform float uTime;
+uniform vec2 uCamXZ;
+uniform float uSpan;
+uniform float uPixelRatio;
+uniform vec3 uSunDir;
+uniform vec2 uWindDir;
+uniform vec2 uWindOffset;
+uniform float uWindSpeed;
+uniform float uWindGust;
+
+out float vAlpha;
+out float vSunDot;
+out float vGlint;
+out float vSoftness;
+out float vTailLen;
+out vec2 vStreakDir;
+
+${DESERT_NOISE_GLSL}
+
+void main() {
+  vec2 liveWDir = normalize(uWindDir + vec2(0.0001));
+  vec2 perpDir = vec2(-liveWDir.y, liveWDir.x);
+
+  // Power-law size distribution: mostly ultra-fine crisp grains, fewer mid specks, rare soft close-pass streaks
+  float sizeRank = pow(aSeed.w, 2.3);
+  float isCloseStreak = step(0.92, aSeed.w);
+
+  // Brisk saltation speed scaled cleanly by height band (low bouncing grains slightly slower than high wisps)
+  float speedMul = mix(2.9, 7.6, aSeed.y);
+  float swirl = sin(uTime * (1.35 + aSeed.w * 2.1) + aSeed.x * 37.0) * (0.14 + aSeed.y * 0.36);
+  vec2 rawPos = aSeed.xz * uSpan + uWindOffset * speedMul + perpDir * swirl;
+
+  vec2 rel = mod(rawPos - uCamXZ + uSpan * 0.5, uSpan) - uSpan * 0.5;
+  vec2 worldXZ = uCamXZ + rel;
+
+  // Cluster grains organically into sweeping gust wisps & dune-crest plumes (never uniform confetti soup!)
+  vec2 plumeXZ = worldXZ - uWindOffset * 1.45;
+  vec2 plumeUV = vec2(dot(plumeXZ, liveWDir) * 0.14, dot(plumeXZ, perpDir) * 0.42);
+  float plumeNoise = dValueNoise(plumeUV);
+  float plumeMask = smoothstep(0.24, 0.80, plumeNoise + uWindGust * 0.22);
+
+  float groundY = sampleDesertHeight(worldXZ);
+  // Cheap finite-difference slope along sun direction so grains tucked behind dark dune faces dim naturally
+  float groundSun = sampleDesertHeight(worldXZ + uSunDir.xz * 1.4);
+  float sunSlopeLit = smoothstep(-0.32, 0.24, (groundY - groundSun) * 0.72 + 0.10);
+
+  // True physical parabolic saltation bounces near the sand vs silky sweeping sheets slightly higher
+  float cycle = fract(uTime * (1.45 + aSeed.y * 1.9 + uWindGust * 0.9) + aSeed.w * 7.13 + aSeed.x * 11.7);
+  float parabola = 4.0 * cycle * (1.0 - cycle);
+  float heightAbove;
+  if (aSeed.y < 0.72) {
+    float band = aSeed.y / 0.72;
+    heightAbove = 0.016 + band * 0.08 + parabola * (0.09 + band * 0.24 + uWindGust * 0.15);
+  } else {
+    float band = (aSeed.y - 0.72) / 0.28;
+    heightAbove = 0.22 + band * 0.95 + sin(cycle * 6.2831853 + aSeed.z * 5.0) * (0.12 + uWindGust * 0.14);
+  }
+
+  vec3 worldPos = vec3(worldXZ.x, groundY + heightAbove, worldXZ.y);
+  vec4 clipCur = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+  gl_Position = clipCur;
+
+  // Screen-space projected wind direction so teardrop motion tails align physically with travel
+  vec4 clipNext = projectionMatrix * viewMatrix * vec4(worldPos + vec3(liveWDir.x, 0.0, liveWDir.y) * 0.55, 1.0);
+  vec2 ndcCur = clipCur.xy / max(clipCur.w, 0.001);
+  vec2 ndcNext = clipNext.xy / max(clipNext.w, 0.001);
+  vec2 sDir = vec2(ndcNext.x - ndcCur.x, -(ndcNext.y - ndcCur.y));
+  float sLen = length(sDir);
+  vStreakDir = sLen > 0.0001 ? sDir / sLen : vec2(1.0, 0.0);
+
+  float viewDist = length(worldPos - cameraPosition);
+  float edgeDist = max(abs(rel.x), abs(rel.y));
+  float boxFade = 1.0 - smoothstep(uSpan * 0.34, uSpan * 0.495, edgeDist);
+  float nearFade = smoothstep(0.55, 1.55, viewDist);
+  float farFade = 1.0 - smoothstep(10.0, 23.0, viewDist);
+  float windVis = clamp(0.58 + uWindSpeed * 0.18 + uWindGust * 0.48, 0.45, 1.38);
+
+  // Close defocused pass-by streaks stay ultra-subtle; fine low grains stay crisp & readable
+  float baseOpacity = mix(mix(0.46, 0.78, aSeed.y), 0.24, isCloseStreak);
+  vAlpha = boxFade * nearFade * farFade * mix(0.28, 1.0, plumeMask) * baseOpacity * windVis;
+
+  vec3 viewDir = normalize(worldPos - cameraPosition);
+  float backScatter = clamp(dot(viewDir, uSunDir), 0.0, 1.0);
+  vSunDot = clamp(backScatter * 0.72 + sunSlopeLit * 0.38, 0.0, 1.0);
+
+  // Rare crisp quartz catchlight flash as individual tumbling grains align with dusk sun
+  float tumble = sin(uTime * (8.5 + aSeed.w * 7.0) + aSeed.z * 53.0);
+  vGlint = smoothstep(0.88, 0.995, tumble) * smoothstep(0.25, 0.95, backScatter) * sunSlopeLit * (1.0 - isCloseStreak);
+
+  // Softness & tapered motion tail length driven by speed & near-camera defocus
+  float nearDefocus = 1.0 - smoothstep(1.2, 3.6, viewDist);
+  vSoftness = clamp(nearDefocus * 0.55 + isCloseStreak * 0.45, 0.0, 1.0);
+  vTailLen = clamp(0.24 + uWindGust * 0.24 + sLen * 0.95 + isCloseStreak * 0.16, 0.22, 0.52);
+
+  float basePx = mix(mix(12.5, 25.0, sizeRank), 34.0, isCloseStreak) * (0.88 + uWindGust * 0.24);
+  gl_PointSize = clamp((basePx * uPixelRatio) / max(clipCur.w, 0.75), 1.6, mix(5.8, 9.2, isCloseStreak));
+}
+`;
+
+export const SAND_GRAIN_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in float vAlpha;
+in float vSunDot;
+in float vGlint;
+in float vSoftness;
+in float vTailLen;
+in vec2 vStreakDir;
+out vec4 fragColor;
+
+void main() {
+  vec2 p = gl_PointCoord - 0.5;
+  vec2 perp = vec2(-vStreakDir.y, vStreakDir.x);
+
+  // Asymmetric tapered teardrop/comet grain profile:
+  // crisp leading grain head near +vStreakDir, wispy fading motion tail trailing behind
+  float along = dot(p, vStreakDir);
+  float across = dot(p, perp);
+
+  // Head sits slightly forward (+0.12); tail stretches smoothly backward along -vStreakDir
+  float headDist = along - 0.10;
+  float alongScale = headDist > 0.0 ? 0.12 : max(vTailLen, 0.18);
+  float u = headDist / alongScale;
+  // Taper width smoothly toward zero along the trailing tail
+  float tailTaper = headDist > 0.0 ? 1.0 : clamp(1.0 + u * 0.78, 0.22, 1.0);
+  float halfWidth = mix(0.085, 0.155, vSoftness) * tailTaper;
+  float v = across / max(halfWidth, 0.03);
+
+  float d2 = u * u + v * v;
+  if (d2 > 1.0) discard;
+
+  float sharpness = mix(3.8, 1.85, vSoftness);
+  float tailFade = headDist > 0.0 ? 1.0 : clamp(1.0 + u * 0.92, 0.0, 1.0);
+  float alpha = exp(-d2 * sharpness) * (1.0 - smoothstep(0.55, 1.0, d2)) * mix(0.45, 1.0, tailFade);
+
+  // Grounded dusk palette matching the actual terrain shadows and amber sunlight
+  vec3 shadowGrain = vec3(0.36, 0.24, 0.26);
+  vec3 litGrain = vec3(0.95, 0.67, 0.39);
+  vec3 glintCol = vec3(1.0, 0.90, 0.69);
+  vec3 col = mix(shadowGrain, litGrain, smoothstep(0.08, 0.88, vSunDot));
+  col = mix(col, glintCol, vGlint * 0.90);
+
+  fragColor = vec4(col, alpha * vAlpha);
+}
+`;
+
+

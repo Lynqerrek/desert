@@ -5,6 +5,9 @@
 export class DesertWindAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private lpFilter: BiquadFilterNode | null = null;
+  private bpFilter: BiquadFilterNode | null = null;
+  private bpGain: GainNode | null = null;
   private lfoOsc: OscillatorNode | null = null;
   private lfoOsc2: OscillatorNode | null = null;
   private stepBuffer: AudioBuffer | null = null;
@@ -96,8 +99,23 @@ export class DesertWindAudio {
 
     this.ctx = ctx;
     this.masterGain = master;
+    this.lpFilter = lp;
+    this.bpFilter = bp;
+    this.bpGain = bpGain;
     this.lfoOsc = lfo1;
     this.lfoOsc2 = lfo2;
+  }
+
+  public setWind(speed: number, gust: number): void {
+    if (!this.active || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const clampedSpeed = Math.max(0.2, Math.min(2.0, speed));
+    const clampedGust = Math.max(0, Math.min(1, gust));
+    const targetGain = 0.28 + clampedSpeed * 0.16 + clampedGust * 0.12;
+    this.masterGain.gain.setTargetAtTime(targetGain, now, 0.45);
+    this.lpFilter?.frequency.setTargetAtTime(240 + clampedSpeed * 185, now, 0.55);
+    this.bpFilter?.frequency.setTargetAtTime(420 + clampedGust * 260, now, 0.6);
+    this.bpGain?.gain.setTargetAtTime(0.08 + clampedGust * 0.14, now, 0.55);
   }
 
   public playFootstep(intensity = 0.7): void {
@@ -119,6 +137,11 @@ export class DesertWindAudio {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.ctx.destination);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
     src.start(now);
   }
 

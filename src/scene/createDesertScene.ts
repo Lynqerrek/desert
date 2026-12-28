@@ -3,10 +3,18 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getDesertHeight, sampleRenderedTerrainHeight, SUN_DIRECTION } from './desertNoise';
 import { createDesertTextures, type DesertTextureSet } from './desertTextures';
 import { createCharacterTextures } from './characterTextures';
-import { createHumanBody, type ShadowCapsule } from './createHumanBody';
+import { createHumanBody, CAPE_SHADOW_VERT_COUNT, type ShadowCapsule } from './createHumanBody';
 import { createDesertCharacterEffects } from './desertEffects';
-import { createSandTrackField, TRACK_WORLD_SPAN } from './sandTrackField';
+import { createDesertWind } from './desertWind';
 import {
+  createSandTrackField,
+  TRACK_RELIEF_METERS,
+  TRACK_RES,
+  TRACK_WORLD_SPAN,
+} from './sandTrackField';
+import {
+  SAND_GRAIN_FRAGMENT_SHADER,
+  SAND_GRAIN_VERTEX_SHADER,
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
   TERRAIN_FRAGMENT_SHADER,
@@ -21,6 +29,7 @@ export interface DesertSceneController {
   setDrifting: (drifting: boolean) => void;
   setCameraMode: (mode: CameraMode) => void;
   setOnFootstep: (cb: ((intensity: number) => void) | null) => void;
+  setOnWindChange: (cb: ((speed: number, gust: number) => void) | null) => void;
   resetView: () => void;
   dispose: () => void;
 }
@@ -98,6 +107,30 @@ const QUADRANT_SPECS: QuadrantSpec[] = [
   { minX: -CLIP_HALF_N, maxX: 0, minZ: 0, maxZ: CLIP_HALF_N },
   { minX: 0, maxX: CLIP_HALF_N, minZ: 0, maxZ: CLIP_HALF_N },
 ];
+
+const CLIP_CELL_STEPS = Array.from({ length: CLIP_LEVELS }, (_, k) => CLIP_BASE_STEP * Math.pow(2, k));
+const CLIP_QUAD_OFFSETS = CLIP_CELL_STEPS.map((cellStep) =>
+  QUADRANT_SPECS.map((spec) => {
+    const u0 = spec.minX * cellStep;
+    const u1 = spec.maxX * cellStep;
+    const v0 = spec.minZ * cellStep;
+    const v1 = spec.maxZ * cellStep;
+    const c0x = u0 * WIND_UX + v0 * WIND_PX;
+    const c0z = u0 * WIND_UZ + v0 * WIND_PZ;
+    const c1x = u1 * WIND_UX + v0 * WIND_PX;
+    const c1z = u1 * WIND_UZ + v0 * WIND_PZ;
+    const c2x = u0 * WIND_UX + v1 * WIND_PX;
+    const c2z = u0 * WIND_UZ + v1 * WIND_PZ;
+    const c3x = u1 * WIND_UX + v1 * WIND_PX;
+    const c3z = u1 * WIND_UZ + v1 * WIND_PZ;
+    return {
+      minX: Math.min(c0x, c1x, c2x, c3x),
+      maxX: Math.max(c0x, c1x, c2x, c3x),
+      minZ: Math.min(c0z, c1z, c2z, c3z),
+      maxZ: Math.max(c0z, c1z, c2z, c3z),
+    };
+  })
+);
 
 function buildClipmapQuadrantGeometry(spec: QuadrantSpec, holeHalf: number): THREE.BufferGeometry {
   const width = spec.maxX - spec.minX;
@@ -222,6 +255,7 @@ export function createDesertScene(
       setDrifting: () => {},
       setCameraMode: () => {},
       setOnFootstep: () => {},
+      setOnWindChange: () => {},
       resetView: () => {},
       dispose: () => {},
     };
@@ -271,6 +305,7 @@ export function createDesertScene(
 
   const textures: DesertTextureSet = createDesertTextures(renderer);
   const sandTracks = createSandTrackField();
+  const wind = createDesertWind();
 
   // 1. Procedural Dusk Atmospheric Sky Dome
   const skyGeo = new THREE.SphereGeometry(4200, 48, 28);
@@ -316,19 +351,29 @@ export function createDesertScene(
       uSecondaryRippleMap: { value: textures.secondaryRippleMap },
       uGrainDetailMap: { value: textures.grainDetailMap },
       uSandColorMap: { value: textures.sandColorMap },
-      uTrackMap: { value: sandTracks.texture },
-      uTrackCenter: { value: sandTracks.center },
-      uTrackSpan: { value: TRACK_WORLD_SPAN },
     };
+    const defines: Record<string, number> = {};
     if (k > 0) {
       uniforms.uCutoutRect = { value: new THREE.Vector4(0, 0, 0, 0) };
+      defines.ENABLE_CUTOUT = 1;
+    }
+    // Track window is 16m x 16m -> fits completely inside clipmap levels 0 and 1.
+    // Skipping track uniforms/branching on levels 2..6 saves ALU across the vast horizon.
+    if (k <= 1) {
+      uniforms.uTrackMap = { value: sandTracks.texture };
+      uniforms.uTrackMask = { value: sandTracks.maskTexture };
+      uniforms.uTrackCenter = { value: sandTracks.center };
+      uniforms.uTrackSpan = { value: TRACK_WORLD_SPAN };
+      uniforms.uTrackTexel = { value: 1.0 / TRACK_RES };
+      uniforms.uTrackRelief = { value: TRACK_RELIEF_METERS };
+      defines.ENABLE_TRACKS = 1;
     }
 
     const mat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: TERRAIN_VERTEX_SHADER,
       fragmentShader: TERRAIN_FRAGMENT_SHADER,
-      defines: k > 0 ? { ENABLE_CUTOUT: 1 } : undefined,
+      defines: Object.keys(defines).length > 0 ? defines : undefined,
       uniforms,
       toneMapped: false,
     });
@@ -369,6 +414,8 @@ export function createDesertScene(
       uSpan: { value: dustSpan },
       uPixelRatio: { value: pixelRatio },
       uSunDir: { value: _sunVec.clone() },
+      uWindOffset: { value: new THREE.Vector2(0, 0) },
+      uWindGust: { value: 0.58 },
       uSpriteMap: { value: textures.dustSpriteMap },
     },
     transparent: true,
@@ -381,6 +428,46 @@ export function createDesertScene(
   dustPoints.renderOrder = 10;
   scene.add(dustPoints);
 
+  // 3b. Cinematic Wind-Blown Sand Saltation Grains (plume-clustered, tapered motion tails, dusk-lit)
+  const sandGrainCount = 2400;
+  const sandGrainSpan = 30;
+  const grainSheetPositions = new Float32Array(sandGrainCount * 3);
+  const grainSheetSeeds = new Float32Array(sandGrainCount * 4);
+  for (let i = 0; i < sandGrainCount; i++) {
+    const i4 = i * 4;
+    grainSheetSeeds[i4] = ((i * 0.7548776662) % 1 + 1) % 1;
+    grainSheetSeeds[i4 + 1] = ((i * 0.3819660112) % 1 + 1) % 1;
+    grainSheetSeeds[i4 + 2] = ((i * 0.5698402909) % 1 + 1) % 1;
+    grainSheetSeeds[i4 + 3] = ((i * 0.6180339887) % 1 + 1) % 1;
+  }
+  const grainSheetGeo = new THREE.BufferGeometry();
+  grainSheetGeo.setAttribute('position', new THREE.BufferAttribute(grainSheetPositions, 3));
+  grainSheetGeo.setAttribute('aSeed', new THREE.BufferAttribute(grainSheetSeeds, 4));
+  const grainSheetMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: SAND_GRAIN_VERTEX_SHADER,
+    fragmentShader: SAND_GRAIN_FRAGMENT_SHADER,
+    uniforms: {
+      uTime: { value: 0 },
+      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uSpan: { value: sandGrainSpan },
+      uPixelRatio: { value: pixelRatio },
+      uSunDir: { value: _sunVec.clone() },
+      uWindDir: { value: new THREE.Vector2(wind.dirX, wind.dirZ) },
+      uWindOffset: { value: new THREE.Vector2(0, 0) },
+      uWindSpeed: { value: wind.speed },
+      uWindGust: { value: wind.gust },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    toneMapped: false,
+  });
+  const grainSheetPoints = new THREE.Points(grainSheetGeo, grainSheetMat);
+  grainSheetPoints.frustumCulled = false;
+  grainSheetPoints.renderOrder = 11;
+  scene.add(grainSheetPoints);
+
   // 4. Realistic Procedural Human Traveler + Terrain Shadow / Footprints / Puffs
   const charTextures = createCharacterTextures(renderer);
   const human = createHumanBody(charTextures);
@@ -389,7 +476,7 @@ export function createDesertScene(
   const effects = createDesertCharacterEffects(charTextures.footprintMap, textures.dustSpriteMap);
   scene.add(effects.group);
 
-  const shadowCapsules: ShadowCapsule[] = Array.from({ length: 10 }, () => ({
+  const shadowCapsules: ShadowCapsule[] = Array.from({ length: 2 }, () => ({
     ax: 0,
     ay: 0,
     az: 0,
@@ -398,10 +485,12 @@ export function createDesertScene(
     bz: 0,
     r: 0.1,
   }));
+  const capeShadowVerts = new Float32Array(CAPE_SHADOW_VERT_COUNT * 3);
 
   const startPose = findScenicStart();
   let cameraMode: CameraMode = 'third-person';
   let onFootstepCb: ((intensity: number) => void) | null = null;
+  let onWindChangeCb: ((speed: number, gust: number) => void) | null = null;
 
   // Player kinematic state (ground-locked on exact rendered dune triangles)
   let playerX = startPose.x;
@@ -453,8 +542,11 @@ export function createDesertScene(
   let lastPointerY = 0;
   let activePinchDist: number | null = null;
 
-  // Initialize character, resting sand impression & shadow pose immediately on frame 0
-  sandTracks.stampCrater(playerX, playerZ, 0.32, 0.36, 0.22);
+  // Initialize character, crisp standing two-foot prints & shadow pose immediately on frame 0
+  const initCos = Math.cos(playerYaw);
+  const initSin = Math.sin(playerYaw);
+  sandTracks.stampFootstep(playerX - 0.17 * initCos, playerZ + 0.17 * initSin, playerYaw, true, 0.56, true);
+  sandTracks.stampFootstep(playerX + 0.17 * initCos, playerZ - 0.17 * initSin, playerYaw, false, 0.56, true);
   sandTracks.update(playerX, playerZ, 0);
   human.update({
     dt: 0.016,
@@ -473,9 +565,10 @@ export function createDesertScene(
     velZ: 0,
   });
   const initCapCount = human.getShadowCapsules(shadowCapsules);
+  human.getCapeShadowVerts(capeShadowVerts);
   human.getLeftFootWorld(_footL);
   human.getRightFootWorld(_footR);
-  effects.updateShadow(playerX, playerZ, shadowCapsules, initCapCount, _footL, _footR);
+  effects.updateShadow(playerX, playerZ, shadowCapsules, initCapCount, capeShadowVerts, _footL, _footR);
 
   // Set initial third-person camera position cleanly with zero jump on mount
   const initSinY = Math.sin(tpOrbitYaw);
@@ -513,7 +606,7 @@ export function createDesertScene(
 
     for (let k = 0; k < CLIP_LEVELS; k++) {
       const mat = clipMaterials[k];
-      const cellStep = CLIP_BASE_STEP * Math.pow(2, k);
+      const cellStep = CLIP_CELL_STEPS[k];
       const snapUnit = cellStep * 2.0;
       const snapU = Math.round(camU / snapUnit) * snapUnit;
       const snapV = Math.round(camV / snapUnit) * snapUnit;
@@ -531,34 +624,13 @@ export function createDesertScene(
         mat.uniforms.uCutoutRect.value.set(prevMinU + pad, prevMinV + pad, prevMaxU - pad, prevMaxV - pad);
       }
 
-      // Frustum-cull each of the 4 wind-aligned quadrants against its exact world-space AABB
+      // Frustum-cull each of the 4 wind-aligned quadrants against its precomputed local world-space AABB
       const meshes = clipQuadMeshes[k];
+      const quadOffsets = CLIP_QUAD_OFFSETS[k];
       for (let q = 0; q < 4; q++) {
-        const spec = QUADRANT_SPECS[q];
-        const u0 = spec.minX * cellStep;
-        const u1 = spec.maxX * cellStep;
-        const v0 = spec.minZ * cellStep;
-        const v1 = spec.maxZ * cellStep;
-
-        const c0x = u0 * WIND_UX + v0 * WIND_PX + offX;
-        const c0z = u0 * WIND_UZ + v0 * WIND_PZ + offZ;
-        const c1x = u1 * WIND_UX + v0 * WIND_PX + offX;
-        const c1z = u1 * WIND_UZ + v0 * WIND_PZ + offZ;
-        const c2x = u0 * WIND_UX + v1 * WIND_PX + offX;
-        const c2z = u0 * WIND_UZ + v1 * WIND_PZ + offZ;
-        const c3x = u1 * WIND_UX + v1 * WIND_PX + offX;
-        const c3z = u1 * WIND_UZ + v1 * WIND_PZ + offZ;
-
-        _quadBox.min.set(
-          Math.min(c0x, c1x, c2x, c3x),
-          -4.0,
-          Math.min(c0z, c1z, c2z, c3z)
-        );
-        _quadBox.max.set(
-          Math.max(c0x, c1x, c2x, c3x),
-          72.0,
-          Math.max(c0z, c1z, c2z, c3z)
-        );
+        const qo = quadOffsets[q];
+        _quadBox.min.set(qo.minX + offX, -4.0, qo.minZ + offZ);
+        _quadBox.max.set(qo.maxX + offX, 72.0, qo.maxZ + offZ);
         meshes[q].visible = _frustum.intersectsBox(_quadBox);
       }
 
@@ -570,6 +642,7 @@ export function createDesertScene(
     }
 
     dustMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
+    grainSheetMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
   }
 
   applyCameraTransform();
@@ -749,6 +822,8 @@ export function createDesertScene(
     const dt = Math.min((now - lastFrameMs) / 1000, 0.06);
     lastFrameMs = now;
     elapsedTime += dt;
+    wind.update(elapsedTime, dt);
+    onWindChangeCb?.(wind.speed, wind.gust);
 
     let moveF = 0;
     let moveR = 0;
@@ -779,7 +854,7 @@ export function createDesertScene(
 
       const maxWalk = 2.45;
       const maxRun = 5.85;
-      // Gently slow steep uphill climbs for grounded physical weight
+      // Gently slow steep uphill climbs and add subtle organic tailwind/headwind resistance
       const slopeSpeedScale = THREE.MathUtils.clamp(1.0 - slopeAhead * 0.42, 0.68, 1.15);
       const targetSpeed = (isSprinting ? maxRun : maxWalk) * slopeSpeedScale;
 
@@ -791,8 +866,10 @@ export function createDesertScene(
         const invLen = 1 / Math.hypot(moveF, moveR);
         const dirX = (_forward.x * moveF + _right.x * moveR) * invLen;
         const dirZ = (_forward.z * moveF + _right.z * moveR) * invLen;
-        desiredVX = dirX * targetSpeed;
-        desiredVZ = dirZ * targetSpeed;
+        const windAlign = dirX * wind.dirX + dirZ * wind.dirZ;
+        const windSpeedScale = 1.0 + windAlign * wind.gust * 0.045;
+        desiredVX = dirX * targetSpeed * windSpeedScale;
+        desiredVZ = dirZ * targetSpeed * windSpeedScale;
 
         // Smoothly rotate traveler to face travel direction
         const targetFacing = Math.atan2(-dirX, -dirZ);
@@ -813,8 +890,8 @@ export function createDesertScene(
         playerGrounded = false;
         jumpBuffer = 0;
         landingImpactVel = 0;
-        sandTracks.stampCrater(playerX, playerZ, 0.34, 0.78, 0.56);
-        effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 18, 0.92);
+        sandTracks.stampCrater(playerX, playerZ, playerYaw, 0.36, 0.80, 0.54);
+        effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 18, 0.92, wind.dirX, wind.dirZ, wind.speed);
       }
 
       const groundNext = sampleRenderedTerrainHeight(playerX, playerZ, camera.position.x, camera.position.z);
@@ -826,8 +903,15 @@ export function createDesertScene(
           playerY = groundNext;
           playerGrounded = true;
           const impactPower = THREE.MathUtils.clamp(landingImpactVel / 9.5, 0.45, 1.15);
-          sandTracks.stampCrater(playerX, playerZ, 0.42 + impactPower * 0.14, 0.92 * impactPower, 0.68 * impactPower);
-          effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 26, impactPower);
+          sandTracks.stampCrater(
+            playerX,
+            playerZ,
+            playerYaw,
+            0.40 + impactPower * 0.14,
+            0.94 * impactPower,
+            0.66 * impactPower
+          );
+          effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 26, impactPower, wind.dirX, wind.dirZ, wind.speed);
           onFootstepCb?.(Math.min(1, 0.55 + impactPower * 0.45));
           playerVelY = 0;
           landingImpactVel = 0;
@@ -845,15 +929,21 @@ export function createDesertScene(
       const turnRate = dt > 0.0001 ? yawDelta / dt : 0;
       prevPlayerYaw = playerYaw;
 
-      // Update rolling GPU sand displacement window & wind erosion
-      sandTracks.update(playerX, playerZ, dt);
+      // Update rolling GPU sand displacement window & live wind-driven sand drift
+      sandTracks.update(playerX, playerZ, dt, wind.dirX, wind.dirZ, wind.speed);
 
-      // Continuous soft base drag furrow when moving across dunes (Dune/Journey plowed sand trail)
-      if (playerGrounded && horizSpeed > 0.35) {
+      // Narrow outer heel-drag scuff ONLY when pivoting sharply or fast downhill sliding
+      // so individual left/right sculpted footprints remain razor-clear and never buried!
+      if (playerGrounded && horizSpeed > 2.1 && (Math.abs(turnRate) > 1.8 || slopeAhead < -0.22)) {
         const moveDist = Math.hypot(playerX - lastFurrowX, playerZ - lastFurrowZ);
-        if (moveDist >= 0.14) {
+        if (moveDist >= 0.22) {
+          const cosY = Math.cos(playerYaw);
+          const sinY = Math.sin(playerYaw);
+          const sideSign = turnRate >= 0 ? -1 : 1;
+          const scuffX = playerX + sideSign * 0.17 * cosY;
+          const scuffZ = playerZ - sideSign * 0.17 * sinY;
           const speedNorm = THREE.MathUtils.clamp(horizSpeed / maxRun, 0, 1);
-          sandTracks.stampFurrow(playerX, playerZ, playerYaw, 0.24 + speedNorm * 0.06, 0.22 + speedNorm * 0.18);
+          sandTracks.stampDragScuff(scuffX, scuffZ, playerYaw, 0.068 + speedNorm * 0.022, 0.24 + speedNorm * 0.16);
           lastFurrowX = playerX;
           lastFurrowZ = playerZ;
         }
@@ -862,7 +952,7 @@ export function createDesertScene(
         lastFurrowZ = playerZ;
       }
 
-      // Update smooth rounded bean rig + silky red cloth cape physics
+      // Update smooth rounded bean rig + live wind-coupled red cloth cape physics
       human.update({
         dt,
         elapsed: elapsedTime,
@@ -878,22 +968,27 @@ export function createDesertScene(
         verticalVel: playerVelY,
         velX: playerVelX,
         velZ: playerVelZ,
+        windDirX: wind.dirX,
+        windDirZ: wind.dirZ,
+        windSpeed: wind.speed,
+        windGust: wind.gust,
         onFootStrike: (fx, fy, fz, heading, isLeft, intensity) => {
           sandTracks.stampFootstep(fx, fz, heading, isLeft, intensity);
-          effects.spawnFootstep(fx, fy, fz, heading, isLeft, intensity, playerVelX, playerVelZ);
+          effects.spawnFootstep(fx, fy, fz, heading, isLeft, intensity, playerVelX, playerVelZ, wind.dirX, wind.dirZ, wind.speed);
           onFootstepCb?.(intensity);
         },
-        onCapeBrushSand: (cx, cz, strength) => {
-          sandTracks.stampCapeBrush(cx, cz, strength);
+        onCapeBrushSand: (cx, cz, moveDirX, moveDirZ, strength) => {
+          sandTracks.stampCapeBrush(cx, cz, moveDirX, moveDirZ, strength);
         },
       });
 
-      // Update analytic terrain-conforming dusk capsule shadow + footprints + dust puffs
+      // Update analytic terrain-conforming dusk capsule + continuous cape shadow + footprints + dust puffs
       const capCount = human.getShadowCapsules(shadowCapsules);
+      human.getCapeShadowVerts(capeShadowVerts);
       human.getLeftFootWorld(_footL);
       human.getRightFootWorld(_footR);
-      effects.updateShadow(playerX, playerZ, shadowCapsules, capCount, _footL, _footR);
-      effects.updateParticles(dt);
+      effects.updateShadow(playerX, playerZ, shadowCapsules, capCount, capeShadowVerts, _footL, _footR);
+      effects.updateParticles(dt, wind.dirX, wind.dirZ, wind.speed);
 
       // Keep sun key & rim lights tracking around player for crisp precision
       sunKeyLight.position.set(playerX + _sunVec.x * 28, playerY + _sunVec.y * 28, playerZ + _sunVec.z * 28);
@@ -1007,14 +1102,23 @@ export function createDesertScene(
 
     skyMat.uniforms.uTime.value = elapsedTime;
     dustMat.uniforms.uTime.value = elapsedTime;
+    dustMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
+    dustMat.uniforms.uWindGust.value = wind.gust;
+    grainSheetMat.uniforms.uTime.value = elapsedTime;
+    grainSheetMat.uniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
+    grainSheetMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
+    grainSheetMat.uniforms.uWindSpeed.value = wind.speed;
+    grainSheetMat.uniforms.uWindGust.value = wind.gust;
     for (let k = 0; k < CLIP_LEVELS; k++) {
       clipMaterials[k].uniforms.uTime.value = elapsedTime;
     }
 
+    sandTracks.flush();
     renderer.render(scene, camera);
     scheduleNext();
   }
 
+  sandTracks.flush();
   renderer.render(scene, camera);
   scheduleNext();
 
@@ -1066,6 +1170,9 @@ export function createDesertScene(
     setOnFootstep: (cb) => {
       onFootstepCb = cb;
     },
+    setOnWindChange: (cb) => {
+      onWindChangeCb = cb;
+    },
     resetView: () => {
       const p = findScenicStart();
       posX = p.x;
@@ -1099,6 +1206,10 @@ export function createDesertScene(
       lastFurrowX = playerX;
       lastFurrowZ = playerZ;
       sandTracks.clearAll();
+      const rCos = Math.cos(playerYaw);
+      const rSin = Math.sin(playerYaw);
+      sandTracks.stampFootstep(playerX - 0.17 * rCos, playerZ + 0.17 * rSin, playerYaw, true, 0.56, true);
+      sandTracks.stampFootstep(playerX + 0.17 * rCos, playerZ - 0.17 * rSin, playerYaw, false, 0.56, true);
       sandTracks.update(playerX, playerZ, 0.016);
 
       applyCameraTransform();
@@ -1135,6 +1246,8 @@ export function createDesertScene(
       }
       dustGeo.dispose();
       dustMat.dispose();
+      grainSheetGeo.dispose();
+      grainSheetMat.dispose();
       textures.dispose();
       renderer.dispose();
       if (dom.parentNode === container) {

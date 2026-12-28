@@ -34,10 +34,19 @@ function periodicNoise(u: number, v: number, period: number, seed: number): numb
   const ux = fx * fx * (3 - 2 * fx);
   const uy = fy * fy * (3 - 2 * fy);
 
-  const x0 = ((ix % period) + period) % period;
-  const x1 = (x0 + 1) % period;
-  const y0 = ((iy % period) + period) % period;
-  const y1 = (y0 + 1) % period;
+  let x0: number, x1: number, y0: number, y1: number;
+  if ((period & (period - 1)) === 0) {
+    const m = period - 1;
+    x0 = ix & m;
+    x1 = (x0 + 1) & m;
+    y0 = iy & m;
+    y1 = (y0 + 1) & m;
+  } else {
+    x0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
+    x1 = x0 + 1 === period ? 0 : x0 + 1;
+    y0 = iy >= 0 ? (iy < period ? iy : iy % period) : ((iy % period) + period) % period;
+    y1 = y0 + 1 === period ? 0 : y0 + 1;
+  }
 
   const a = hash2i(x0, y0, seed);
   const b = hash2i(x1, y0, seed);

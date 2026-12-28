@@ -67,6 +67,10 @@ export default function App() {
     audioRef.current?.playFootstep(intensity);
   }, []);
 
+  const handleWindChange = useCallback((speed: number, gust: number) => {
+    audioRef.current?.setWind(speed, gust);
+  }, []);
+
   const handleToggleSound = useCallback(() => {
     if (!audioRef.current) {
       audioRef.current = new DesertWindAudio();
@@ -95,6 +99,7 @@ export default function App() {
         resetSignal={resetSignal}
         onUserInteract={handleUserInteract}
         onFootstep={handleFootstep}
+        onWindChange={handleWindChange}
       />
 
       {/* Quiet interaction whisper that fades away cleanly so only the desert remains */}

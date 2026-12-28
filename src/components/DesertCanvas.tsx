@@ -11,6 +11,7 @@ interface DesertCanvasProps {
   resetSignal: number;
   onUserInteract: () => void;
   onFootstep?: (intensity: number) => void;
+  onWindChange?: (speed: number, gust: number) => void;
 }
 
 export function DesertCanvas({
@@ -19,12 +20,14 @@ export function DesertCanvas({
   resetSignal,
   onUserInteract,
   onFootstep,
+  onWindChange,
 }: DesertCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<DesertSceneController | null>(null);
   const driftingRef = useRef(drifting);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const onFootstepRef = useRef(onFootstep);
+  const onWindChangeRef = useRef(onWindChange);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
@@ -43,6 +46,11 @@ export function DesertCanvas({
     onFootstepRef.current = onFootstep;
     controllerRef.current?.setOnFootstep((intensity) => onFootstepRef.current?.(intensity));
   }, [onFootstep]);
+
+  useEffect(() => {
+    onWindChangeRef.current = onWindChange;
+    controllerRef.current?.setOnWindChange((speed, gust) => onWindChangeRef.current?.(speed, gust));
+  }, [onWindChange]);
 
   // Trigger smooth camera reset when user clicks Reset
   const prevResetRef = useRef(resetSignal);
@@ -66,6 +74,7 @@ export function DesertCanvas({
     controller.setDrifting(driftingRef.current);
     controller.setCameraMode(cameraModeRef.current);
     controller.setOnFootstep((intensity) => onFootstepRef.current?.(intensity));
+    controller.setOnWindChange((speed, gust) => onWindChangeRef.current?.(speed, gust));
 
     return () => {
       controller.dispose();

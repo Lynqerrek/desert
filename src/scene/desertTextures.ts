@@ -25,6 +25,12 @@ function iHash(x: number, y: number, seed: number): number {
   return (h >>> 0) / 4294967295;
 }
 
+const INV_SIZE = 1 / SIZE;
+
+function clampByte(v: number): number {
+  return v <= 0 ? 0 : v >= 255 ? 255 : (v + 0.5) | 0;
+}
+
 function periodicNoise(u: number, v: number, period: number, seed: number): number {
   const px = u * period;
   const py = v * period;
@@ -35,10 +41,19 @@ function periodicNoise(u: number, v: number, period: number, seed: number): numb
   const ux = fx * fx * (3.0 - 2.0 * fx);
   const uy = fy * fy * (3.0 - 2.0 * fy);
 
-  const x0 = ((ix % period) + period) % period;
-  const x1 = (x0 + 1) % period;
-  const y0 = ((iy % period) + period) % period;
-  const y1 = (y0 + 1) % period;
+  let x0: number, x1: number, y0: number, y1: number;
+  if ((period & (period - 1)) === 0) {
+    const m = period - 1;
+    x0 = ix & m;
+    x1 = (x0 + 1) & m;
+    y0 = iy & m;
+    y1 = (y0 + 1) & m;
+  } else {
+    x0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
+    x1 = x0 + 1 === period ? 0 : x0 + 1;
+    y0 = iy >= 0 ? (iy < period ? iy : iy % period) : ((iy % period) + period) % period;
+    y1 = y0 + 1 === period ? 0 : y0 + 1;
+  }
 
   const a = iHash(x0, y0, seed);
   const b = iHash(x1, y0, seed);
@@ -88,10 +103,10 @@ function packNormalHeightTexture(
       const nz = -dZ * invLen;
 
       const idx = (row + x) * 4;
-      data[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
-      data[idx + 1] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
-      data[idx + 2] = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, heights[row + x])) * 255)));
-      data[idx + 3] = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, aux[row + x])) * 255)));
+      data[idx] = clampByte((nx * 0.5 + 0.5) * 255);
+      data[idx + 1] = clampByte((nz * 0.5 + 0.5) * 255);
+      data[idx + 2] = clampByte(heights[row + x] * 255);
+      data[idx + 3] = clampByte(aux[row + x] * 255);
     }
   }
 
@@ -113,10 +128,10 @@ function buildPrimaryRippleTexture(): THREE.DataTexture {
   const freqMain = 18;
 
   for (let y = 0; y < SIZE; y++) {
-    const v = y / SIZE;
+    const v = y * INV_SIZE;
     const row = y * SIZE;
     for (let x = 0; x < SIZE; x++) {
-      const u = x / SIZE;
+      const u = x * INV_SIZE;
 
       const warpA = periodicFbm(u, v, 3, 3, 17) - 0.5;
       const warpB = periodicFbm(u + 0.37, v + 0.19, 6, 3, 53) - 0.5;
@@ -151,10 +166,10 @@ function buildSecondaryRippleTexture(): THREE.DataTexture {
   const mineralStreak = new Float32Array(SIZE * SIZE);
 
   for (let y = 0; y < SIZE; y++) {
-    const v = y / SIZE;
+    const v = y * INV_SIZE;
     const row = y * SIZE;
     for (let x = 0; x < SIZE; x++) {
-      const u = x / SIZE;
+      const u = x * INV_SIZE;
 
       const warpLow = periodicFbm(u, v, 2, 3, 401) - 0.5;
       const warpMid = periodicFbm(u + 0.41, v + 0.29, 5, 3, 449) - 0.5;
@@ -184,10 +199,10 @@ function buildGrainDetailTexture(): THREE.DataTexture {
   const sparkle = new Float32Array(SIZE * SIZE);
 
   for (let y = 0; y < SIZE; y++) {
-    const v = y / SIZE;
+    const v = y * INV_SIZE;
     const row = y * SIZE;
     for (let x = 0; x < SIZE; x++) {
-      const u = x / SIZE;
+      const u = x * INV_SIZE;
 
       const clump = periodicNoise(u, v, 48, 709) * 0.32;
       const medGrain = periodicNoise(u, v, 128, 761) * 0.36;
@@ -209,10 +224,10 @@ function buildSandColorTexture(): THREE.DataTexture {
   const data = new Uint8Array(SIZE * SIZE * 4);
 
   for (let y = 0; y < SIZE; y++) {
-    const v = y / SIZE;
+    const v = y * INV_SIZE;
     const row = y * SIZE;
     for (let x = 0; x < SIZE; x++) {
-      const u = x / SIZE;
+      const u = x * INV_SIZE;
 
       const patch = periodicFbm(u, v, 4, 4, 1103);
       const fine = periodicNoise(u, v, 96, 1187);
@@ -239,9 +254,9 @@ function buildSandColorTexture(): THREE.DataTexture {
       }
 
       const idx = (row + x) * 4;
-      data[idx] = Math.max(0, Math.min(255, Math.round(r * 255)));
-      data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
-      data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+      data[idx] = clampByte(r * 255);
+      data[idx + 1] = clampByte(g * 255);
+      data[idx + 2] = clampByte(b * 255);
       data[idx + 3] = 255;
     }
   }

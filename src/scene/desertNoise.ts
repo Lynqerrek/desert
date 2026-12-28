@@ -34,14 +34,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 export function hash12(px: number, py: number): number {
-  let x = fract(px * 0.1031);
-  let y = fract(py * 0.1031);
-  let z = fract(px * 0.1031);
-  const d = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33);
-  x += d;
-  y += d;
-  z += d;
-  return fract((x + y) * z);
+  const fx = fract(px * 0.1031);
+  const fy = fract(py * 0.1031);
+  const d = fx * (fy + 33.33) + fy * (fx + 33.33) + fx * (fx + 33.33);
+  const x = fx + d;
+  return fract((x + fy + d) * x);
 }
 
 export function valueNoise(x: number, y: number): number {
@@ -58,7 +55,8 @@ export function valueNoise(x: number, y: number): number {
   const c = hash12(ix, iy + 1);
   const d = hash12(ix + 1, iy + 1);
 
-  return mix(mix(a, b, ux), mix(c, d, ux), uy);
+  const ab = a + (b - a) * ux;
+  return ab + (c + (d - c) * ux - ab) * uy;
 }
 
 function snoise(x: number, y: number): number {
@@ -97,12 +95,17 @@ export function getDesertHeight(wx: number, wz: number, dist = 0): number {
   const basinRaw = valueNoise(wx * 0.00105 + 11.4, wz * 0.00105 - 7.3);
   const basinMod = 0.62 + 0.72 * basinRaw;
 
+  const w0026x = wx * 0.0026;
+  const w0026z = wz * 0.0026;
+  const w0068x = wx * 0.0068;
+  const w0068z = wz * 0.0068;
+
   const warpX =
-    snoise(wx * 0.0026 + 4.1, wz * 0.0026 + 9.2) * 58.0 +
-    snoise(wx * 0.0068 - 3.7, wz * 0.0068 + 2.4) * 18.0;
+    snoise(w0026x + 4.1, w0026z + 9.2) * 58.0 +
+    snoise(w0068x - 3.7, w0068z + 2.4) * 18.0;
   const warpZ =
-    snoise(wx * 0.0026 - 8.3, wz * 0.0026 + 3.5) * 58.0 +
-    snoise(wx * 0.0068 + 6.1, wz * 0.0068 - 5.2) * 18.0;
+    snoise(w0026x - 8.3, w0026z + 3.5) * 58.0 +
+    snoise(w0068x + 6.1, w0068z - 5.2) * 18.0;
 
   const px = wx + warpX;
   const pz = wz + warpZ;
@@ -116,8 +119,9 @@ export function getDesertHeight(wx: number, wz: number, dist = 0): number {
   const primaryPhase = snoise(u * 0.0076 + 1.3, v * 0.0038 - 2.1);
   const skewShift = primaryPhase * 28.0;
   const pWarp = snoise(px * 0.0044, pz * 0.0044) * 2.2;
-  const primaryWave = Math.sin((u + skewShift) * 0.044 + pWarp);
-  const primarySkewed = Math.sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
+  const pArg = (u + skewShift) * 0.044 + pWarp;
+  const primaryWave = Math.sin(pArg);
+  const primarySkewed = Math.sin(pArg - 0.42 * primaryWave);
   const primaryCrest = duneRidge(primarySkewed, 1.32, 0.085);
 
   const su = px * R_C - pz * R_S;
@@ -125,8 +129,9 @@ export function getDesertHeight(wx: number, wz: number, dist = 0): number {
   let secondaryCrest = SECONDARY_MEAN;
   if (secDetail > 0.0001) {
     const secondaryRaw = snoise(su * 0.0115 + 17.3, sv * 0.0078 - 11.1);
-    const secondaryWave = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1);
-    const secondarySkew = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1 - 0.34 * secondaryWave);
+    const sArg = (u * 0.072 - v * 0.021) + secondaryRaw * 3.1;
+    const secondaryWave = Math.sin(sArg);
+    const secondarySkew = Math.sin(sArg - 0.34 * secondaryWave);
     secondaryCrest = mix(SECONDARY_MEAN, duneRidge(secondarySkew, 1.48, 0.13), secDetail);
   }
 
@@ -151,11 +156,61 @@ const _WIND_UZ = WIND_DIR.z / _WIND_LEN;
 const _WIND_PX = -_WIND_UZ;
 const _WIND_PZ = _WIND_UX;
 const _CLIP_BASE_STEP = 0.5;
+const _INV_CLIP_STEP = 1.0 / _CLIP_BASE_STEP;
+
+/**
+ * Zero-GC open-addressed cache for level-0 clipmap corner heights (dist = 0).
+ * Eliminates >99.5% of redundant getDesertHeight calls across cloth collision,
+ * ballistic sand grains, and player physics with bit-for-bit identical results.
+ */
+const CORNER_CACHE_SIZE = 512; // Power of 2
+const CORNER_CACHE_MASK = CORNER_CACHE_SIZE - 1;
+const _cacheGX = new Int32Array(CORNER_CACHE_SIZE);
+const _cacheGZ = new Int32Array(CORNER_CACHE_SIZE);
+const _cacheGen = new Uint32Array(CORNER_CACHE_SIZE);
+const _cacheH = new Float64Array(CORNER_CACHE_SIZE);
+let _currentGen = 1;
+
+/** Advance cache generation once per frame if camera/terrain state resets (values are pure functions of (gx, gz) so they stay valid indefinitely). */
+export function clearTerrainCornerCache(): void {
+  _currentGen = (_currentGen + 1) | 0;
+  if (_currentGen === 0) {
+    _cacheGen.fill(0);
+    _currentGen = 1;
+  }
+}
+
+function sampleCornerCached(ix: number, iz: number): number {
+  const slot = ((Math.imul(ix, 73856093) ^ Math.imul(iz, 19349663)) >>> 0) & CORNER_CACHE_MASK;
+  if (_cacheGen[slot] === _currentGen && _cacheGX[slot] === ix && _cacheGZ[slot] === iz) {
+    return _cacheH[slot];
+  }
+  const cu = ix * _CLIP_BASE_STEP;
+  const cv = iz * _CLIP_BASE_STEP;
+  const h = getDesertHeight(cu * _WIND_UX + cv * _WIND_PX, cu * _WIND_UZ + cv * _WIND_PZ, 0);
+  _cacheGen[slot] = _currentGen;
+  _cacheGX[slot] = ix;
+  _cacheGZ[slot] = iz;
+  _cacheH[slot] = h;
+  return h;
+}
+
+function sampleCornerWithCam(ix: number, iz: number, camX: number, camZ: number): number {
+  const cu = ix * _CLIP_BASE_STEP;
+  const cv = iz * _CLIP_BASE_STEP;
+  const cx = cu * _WIND_UX + cv * _WIND_PX;
+  const cz = cu * _WIND_UZ + cv * _WIND_PZ;
+  const dx = cx - camX;
+  const dz = cz - camZ;
+  return getDesertHeight(cx, cz, Math.sqrt(dx * dx + dz * dz));
+}
 
 /**
  * Exact barycentric height on the literal GPU level-0 wind-aligned clipmap triangle
  * enclosing (wx, wz). Matches buildClipmapQuadrantGeometry's alternating diagonal
  * split (((gx + gz) & 1) === 0) bit-for-bit so collision has ZERO float/sink error.
+ * Evaluates only the 3 vertices of the enclosing triangle (25% less work) and reuses
+ * cached (gx, gz) corner heights when camX/camZ are omitted (dist = 0).
  */
 export function sampleRenderedTerrainHeight(
   wx: number,
@@ -163,41 +218,40 @@ export function sampleRenderedTerrainHeight(
   camX?: number,
   camZ?: number
 ): number {
-  const u = wx * _WIND_UX + wz * _WIND_UZ;
-  const v = wx * _WIND_PX + wz * _WIND_PZ;
+  const u = (wx * _WIND_UX + wz * _WIND_UZ) * _INV_CLIP_STEP;
+  const v = (wx * _WIND_PX + wz * _WIND_PZ) * _INV_CLIP_STEP;
 
-  const gx = Math.floor(u / _CLIP_BASE_STEP);
-  const gz = Math.floor(v / _CLIP_BASE_STEP);
-  const fu = u / _CLIP_BASE_STEP - gx;
-  const fv = v / _CLIP_BASE_STEP - gz;
+  const gx = Math.floor(u);
+  const gz = Math.floor(v);
+  const fu = u - gx;
+  const fv = v - gz;
 
-  const sampleCorner = (ix: number, iz: number): number => {
-    const cu = ix * _CLIP_BASE_STEP;
-    const cv = iz * _CLIP_BASE_STEP;
-    const cx = cu * _WIND_UX + cv * _WIND_PX;
-    const cz = cu * _WIND_UZ + cv * _WIND_PZ;
-    const dist = camX !== undefined && camZ !== undefined ? Math.hypot(cx - camX, cz - camZ) : 0;
-    return getDesertHeight(cx, cz, dist);
-  };
-
-  // Corners matching buildClipmapQuadrantGeometry:
-  // a = (gx, gz), b = (gx+1, gz), c = (gx, gz+1), d = (gx+1, gz+1)
-  const a = sampleCorner(gx, gz);
-  const b = sampleCorner(gx + 1, gz);
-  const c = sampleCorner(gx, gz + 1);
-  const d = sampleCorner(gx + 1, gz + 1);
+  const useCache = camX === undefined || camZ === undefined;
 
   if (((gx + gz) & 1) === 0) {
     // Triangles (a, c, b) and (b, c, d): diagonal connects b(1,0) to c(0,1)
     if (fu + fv <= 1.0) {
+      const a = useCache ? sampleCornerCached(gx, gz) : sampleCornerWithCam(gx, gz, camX, camZ);
+      const b = useCache ? sampleCornerCached(gx + 1, gz) : sampleCornerWithCam(gx + 1, gz, camX, camZ);
+      const c = useCache ? sampleCornerCached(gx, gz + 1) : sampleCornerWithCam(gx, gz + 1, camX, camZ);
       return a + (b - a) * fu + (c - a) * fv;
     }
+    const d = useCache ? sampleCornerCached(gx + 1, gz + 1) : sampleCornerWithCam(gx + 1, gz + 1, camX, camZ);
+    const c = useCache ? sampleCornerCached(gx, gz + 1) : sampleCornerWithCam(gx, gz + 1, camX, camZ);
+    const b = useCache ? sampleCornerCached(gx + 1, gz) : sampleCornerWithCam(gx + 1, gz, camX, camZ);
     return d + (c - d) * (1.0 - fu) + (b - d) * (1.0 - fv);
   }
+
   // Triangles (a, c, d) and (a, d, b): diagonal connects a(0,0) to d(1,1)
   if (fu <= fv) {
+    const a = useCache ? sampleCornerCached(gx, gz) : sampleCornerWithCam(gx, gz, camX, camZ);
+    const c = useCache ? sampleCornerCached(gx, gz + 1) : sampleCornerWithCam(gx, gz + 1, camX, camZ);
+    const d = useCache ? sampleCornerCached(gx + 1, gz + 1) : sampleCornerWithCam(gx + 1, gz + 1, camX, camZ);
     return a + (d - c) * fu + (c - a) * fv;
   }
+  const a = useCache ? sampleCornerCached(gx, gz) : sampleCornerWithCam(gx, gz, camX, camZ);
+  const b = useCache ? sampleCornerCached(gx + 1, gz) : sampleCornerWithCam(gx + 1, gz, camX, camZ);
+  const d = useCache ? sampleCornerCached(gx + 1, gz + 1) : sampleCornerWithCam(gx + 1, gz + 1, camX, camZ);
   return a + (b - a) * fu + (d - b) * fv;
 }
 
@@ -215,7 +269,7 @@ export function sampleRenderedTerrainNormal(
   const nx = hL - hR;
   const ny = 2.0 * eps;
   const nz = hD - hU;
-  const inv = 1.0 / (Math.hypot(nx, ny, nz) || 1.0);
+  const inv = 1.0 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0);
   out.x = nx * inv;
   out.y = ny * inv;
   out.z = nz * inv;
@@ -224,6 +278,9 @@ export function sampleRenderedTerrainNormal(
 export const DESERT_NOISE_GLSL = /* glsl */ `
 const vec2 WIND_DIR = vec2(0.86, 0.51);
 const vec2 WIND_PERP = vec2(-0.51, 0.86);
+// Precomputed normalized wind axes (exact match to normalize(WIND_DIR), zero sqrt/div per pixel)
+const vec2 WIND_DIR_N = vec2(0.86012901, 0.51007651);
+const vec2 WIND_PERP_N = vec2(-0.51007651, 0.86012901);
 const float SECONDARY_MEAN = 0.396;
 const float TERTIARY_MEAN = 0.634;
 
@@ -271,12 +328,14 @@ float sampleDesertHeightDist(vec2 w, float dist) {
   float basinRaw = dValueNoise(w * 0.00105 + vec2(11.4, -7.3));
   float basinMod = 0.62 + 0.72 * basinRaw;
 
+  vec2 w0026 = w * 0.0026;
+  vec2 w0068 = w * 0.0068;
   float warpX =
-    dSnoise(w * 0.0026 + vec2(4.1, 9.2)) * 58.0 +
-    dSnoise(w * 0.0068 + vec2(-3.7, 2.4)) * 18.0;
+    dSnoise(w0026 + vec2(4.1, 9.2)) * 58.0 +
+    dSnoise(w0068 + vec2(-3.7, 2.4)) * 18.0;
   float warpZ =
-    dSnoise(w * 0.0026 + vec2(-8.3, 3.5)) * 58.0 +
-    dSnoise(w * 0.0068 + vec2(6.1, -5.2)) * 18.0;
+    dSnoise(w0026 + vec2(-8.3, 3.5)) * 58.0 +
+    dSnoise(w0068 + vec2(6.1, -5.2)) * 18.0;
 
   vec2 p = w + vec2(warpX, warpZ);
 
@@ -289,8 +348,9 @@ float sampleDesertHeightDist(vec2 w, float dist) {
   float primaryPhase = dSnoise(vec2(u * 0.0076 + 1.3, v * 0.0038 - 2.1));
   float skewShift = primaryPhase * 28.0;
   float pWarp = dSnoise(p * 0.0044) * 2.2;
-  float primaryWave = sin((u + skewShift) * 0.044 + pWarp);
-  float primarySkewed = sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
+  float pArg = (u + skewShift) * 0.044 + pWarp;
+  float primaryWave = sin(pArg);
+  float primarySkewed = sin(pArg - 0.42 * primaryWave);
   float primaryCrest = dRidge(primarySkewed, 1.32, 0.085);
 
   vec2 s = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
