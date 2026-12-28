@@ -75,17 +75,30 @@ function duneRidge(v: number, sharpness: number, cuspEps: number): number {
   return Math.pow(r, sharpness);
 }
 
+/**
+ * Unbiased C1 distance-filtered ridge:
+ * Keeps the exact original `dist = 0` curve everywhere on the dune flanks
+ * (never shifts flanks upward by +eps, so dunes NEVER sink when approached),
+ * while smoothly rounding sub-grid peaks far away to prevent sawtooth aliasing.
+ */
+function duneRidgeFiltered(v: number, sharpness: number, baseEps: number, filterW: number): number {
+  const baseAbs = Math.sqrt(v * v + baseEps * baseEps) - baseEps;
+  const a = Math.abs(v);
+  const boxAbs = a >= filterW ? a : (v * v + filterW * filterW) / (2.0 * filterW);
+  const smoothAbs = Math.max(baseAbs, boxAbs - baseEps);
+  const r = clamp(1.0 - smoothAbs, 0.0001, 1.0);
+  return Math.pow(r, sharpness);
+}
+
 const R_C = 0.8;
 const R_S = 0.6;
 
 export function getDesertHeight(wx: number, wz: number, dist = 0): number {
-  // Smooth cusp epsilon scales proportionally with the continuous grid cell width:
-  // razor-sculpted crests in the foreground, zero shark-tooth pyramids on midground & horizon!
   const cuspNear = smoothstep(15.0, 260.0, dist);
   const cuspFar = smoothstep(120.0, 720.0, dist);
-  const primaryEps = mix(0.085, 0.34, cuspNear) + 0.24 * cuspFar;
-  const secondaryEps = mix(0.13, 0.42, cuspNear);
-  const megaEps = mix(0.09, 0.26, cuspFar);
+  const primaryW = mix(0.085, 0.34, cuspNear) + 0.24 * cuspFar;
+  const secondaryW = mix(0.13, 0.42, cuspNear);
+  const megaW = mix(0.09, 0.26, cuspFar);
 
   // Gently relax ultra-fine tertiary/hummock noise only where triangles exceed wavelength
   const fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
@@ -108,21 +121,21 @@ export function getDesertHeight(wx: number, wz: number, dist = 0): number {
   const v = -px * WIND_DIR.z + pz * WIND_DIR.x;
 
   const megaRaw = snoise(px * 0.0021 + 2.2, pz * 0.0021 - 4.7);
-  const megaHeight = duneRidge(megaRaw, 1.35, megaEps) * 26.0 * basinMod;
+  const megaHeight = duneRidgeFiltered(megaRaw, 1.35, 0.09, megaW) * 26.0 * basinMod;
 
   const primaryPhase = snoise(u * 0.0076 + 1.3, v * 0.0038 - 2.1);
   const skewShift = primaryPhase * 28.0;
   const pWarp = snoise(px * 0.0044, pz * 0.0044) * 2.2;
   const primaryWave = Math.sin((u + skewShift) * 0.044 + pWarp);
   const primarySkewed = Math.sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
-  const primaryCrest = duneRidge(primarySkewed, 1.32, primaryEps);
+  const primaryCrest = duneRidgeFiltered(primarySkewed, 1.32, 0.085, primaryW);
 
   const su = px * R_C - pz * R_S;
   const sv = px * R_S + pz * R_C;
   const secondaryRaw = snoise(su * 0.0115 + 17.3, sv * 0.0078 - 11.1);
   const secondaryWave = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1);
   const secondarySkew = Math.sin((u * 0.072 - v * 0.021) + secondaryRaw * 3.1 - 0.34 * secondaryWave);
-  const secondaryCrest = duneRidge(secondarySkew, 1.48, secondaryEps);
+  const secondaryCrest = duneRidgeFiltered(secondarySkew, 1.48, 0.13, secondaryW);
 
   const tertiary = duneRidge(snoise(su * 0.026 - 5.2, sv * 0.026 + 8.4), 1.55, 0.14);
   const hummock = snoise(wx * 0.055 + 3.1, wz * 0.055 - 1.7) * 0.42 * fineFade;
@@ -168,12 +181,24 @@ float dRidge(float v, float sharpness, float cuspEps) {
   return pow(r, sharpness);
 }
 
+float dRidgeFiltered(float v, float sharpness, float baseEps, float filterW) {
+  float baseAbs = sqrt(v * v + baseEps * baseEps) - baseEps;
+  float a = abs(v);
+  float boxAbs = a >= filterW ? a : (v * v + filterW * filterW) / (2.0 * filterW);
+  float smoothAbs = max(baseAbs, boxAbs - baseEps);
+  float r = clamp(1.0 - smoothAbs, 0.0001, 1.0);
+  return pow(r, sharpness);
+}
+
 float sampleDesertHeightDist(vec2 w, float dist) {
   float cuspNear = smoothstep(15.0, 260.0, dist);
+  const float primaryBase = 0.085;
+  const float secondaryBase = 0.13;
+  const float megaBase = 0.09;
   float cuspFar = smoothstep(120.0, 720.0, dist);
-  float primaryEps = mix(0.085, 0.34, cuspNear) + 0.24 * cuspFar;
-  float secondaryEps = mix(0.13, 0.42, cuspNear);
-  float megaEps = mix(0.09, 0.26, cuspFar);
+  float primaryW = mix(primaryBase, 0.34, cuspNear) + 0.24 * cuspFar;
+  float secondaryW = mix(secondaryBase, 0.42, cuspNear);
+  float megaW = mix(megaBase, 0.26, cuspFar);
 
   float fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
   float secFade = 1.0 - smoothstep(150.0, 480.0, dist);
@@ -194,21 +219,21 @@ float sampleDesertHeightDist(vec2 w, float dist) {
   float v = dot(p, WIND_PERP);
 
   float megaRaw = dSnoise(p * 0.0021 + vec2(2.2, -4.7));
-  float megaHeight = dRidge(megaRaw, 1.35, megaEps) * 26.0 * basinMod;
+  float megaHeight = dRidgeFiltered(megaRaw, 1.35, megaBase, megaW) * 26.0 * basinMod;
 
   float primaryPhase = dSnoise(vec2(u * 0.0076 + 1.3, v * 0.0038 - 2.1));
   float skewShift = primaryPhase * 28.0;
   float pWarp = dSnoise(p * 0.0044) * 2.2;
   float primaryWave = sin((u + skewShift) * 0.044 + pWarp);
   float primarySkewed = sin((u + skewShift) * 0.044 + pWarp - 0.42 * primaryWave);
-  float primaryCrest = dRidge(primarySkewed, 1.32, primaryEps);
+  float primaryCrest = dRidgeFiltered(primarySkewed, 1.32, primaryBase, primaryW);
 
   vec2 s = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
   float secondaryRaw = dSnoise(vec2(s.x * 0.0115 + 17.3, s.y * 0.0078 - 11.1));
   float sArg = (u * 0.072 - v * 0.021) + secondaryRaw * 3.1;
   float secondaryWave = sin(sArg);
   float secondarySkew = sin(sArg - 0.34 * secondaryWave);
-  float secondaryCrest = dRidge(secondarySkew, 1.48, secondaryEps);
+  float secondaryCrest = dRidgeFiltered(secondarySkew, 1.48, secondaryBase, secondaryW);
 
   float tertiary = dRidge(dSnoise(s * 0.026 + vec2(-5.2, 8.4)), 1.55, 0.14);
   float hummock = dSnoise(w * 0.055 + vec2(3.1, -1.7)) * 0.42 * fineFade;

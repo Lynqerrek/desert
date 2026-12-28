@@ -41,37 +41,68 @@ function detectSoftwareWebGL(): boolean {
  * - At 300m:          ~4.5 m  (smooth sweeping horizon ridges)
  * - Outer horizon:    +/-2200 m (4.4 km x 4.4 km seamless window)
  */
-function warpGridCoord(t: number): number {
-  const a = Math.abs(t);
-  return Math.sign(t) * (a * 260.0 + Math.pow(a, 3.8) * 1940.0);
-}
+const WIND_LEN = Math.hypot(0.86, 0.51);
+const WIND_UX = 0.86 / WIND_LEN;
+const WIND_UZ = 0.51 / WIND_LEN;
+const WIND_PX = -WIND_UZ;
+const WIND_PZ = WIND_UX;
 
-function buildUnifiedInfiniteTerrainGeometry(halfSegs = 190): THREE.BufferGeometry {
-  const sideVerts = halfSegs * 2 + 1;
+// 7-level GPU Geometry Clipmap (Hoppe / Losasso style):
+// Each level covers [-80, +80] cells in wind-aligned integer index coordinates.
+// Every level snaps strictly to integer multiples of (2 * cellStep) = parent cellStep,
+// locking vertices permanently in world space (ZERO vertex swimming or ridge waving).
+const CLIP_LEVELS = 7;
+const CLIP_BASE_STEP = 0.5; // Level 0: 0.50m spacing (2.7x sharper than before!)
+const CLIP_HALF_N = 80;     // 160x160 quads per level
+const CLIP_HOLE_HALF = 39;  // 1-cell overlap guarantees zero gap for any child shift in {-1,0,+1}
+
+// Fixed per-level height-filter distances matching each clipmap ring's Nyquist cell width.
+// Levels 0 and 1 (0.5m and 1.0m spacing out to +/-80m) both use exact original dist = 0.
+const CLIP_FILTER_DISTS = [0.0, 0.0, 50.0, 140.0, 280.0, 480.0, 720.0];
+
+/**
+ * Builds a clipmap grid storing exact integer grid indices (ix, 0, iz) in `position`.
+ * When `holeHalf > 0`, quads strictly inside [-holeHalf, +holeHalf] are omitted.
+ */
+function buildClipmapGeometry(halfN: number, holeHalf: number): THREE.BufferGeometry {
+  const sideVerts = halfN * 2 + 1;
   const positions = new Float32Array(sideVerts * sideVerts * 3);
 
   let ptr = 0;
-  for (let iz = -halfSegs; iz <= halfSegs; iz++) {
-    const z = warpGridCoord(iz / halfSegs);
-    for (let ix = -halfSegs; ix <= halfSegs; ix++) {
-      positions[ptr++] = warpGridCoord(ix / halfSegs);
+  for (let iz = -halfN; iz <= halfN; iz++) {
+    for (let ix = -halfN; ix <= halfN; ix++) {
+      positions[ptr++] = ix;
       positions[ptr++] = 0;
-      positions[ptr++] = z;
+      positions[ptr++] = iz;
     }
   }
 
-  const indices = new Uint32Array(halfSegs * 2 * halfSegs * 2 * 6);
+  const maxQuads = halfN * 2 * halfN * 2;
+  const indices = new Uint32Array(maxQuads * 6);
   let iPtr = 0;
-  for (let iz = 0; iz < halfSegs * 2; iz++) {
+
+  for (let iz = 0; iz < halfN * 2; iz++) {
+    const gz = iz - halfN;
     const rowA = iz * sideVerts;
     const rowB = (iz + 1) * sideVerts;
-    for (let ix = 0; ix < halfSegs * 2; ix++) {
+    for (let ix = 0; ix < halfN * 2; ix++) {
+      const gx = ix - halfN;
+      // Omit interior quads strictly covered by the child clipmap level
+      if (
+        holeHalf > 0 &&
+        gx >= -holeHalf &&
+        gx < holeHalf &&
+        gz >= -holeHalf &&
+        gz < holeHalf
+      ) {
+        continue;
+      }
       const a = rowA + ix;
       const b = a + 1;
       const c = rowB + ix;
       const d = c + 1;
-      // Alternating diagonal split prevents directional sawtooth bias on curved ridges
-      if (((ix + iz) & 1) === 0) {
+      // Alternating diagonal split keyed to even-aligned integer grid indices (invariant across 2*step snaps)
+      if (((gx + gz) & 1) === 0) {
         indices[iPtr++] = a;
         indices[iPtr++] = c;
         indices[iPtr++] = b;
@@ -91,7 +122,7 @@ function buildUnifiedInfiniteTerrainGeometry(halfSegs = 190): THREE.BufferGeomet
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices.subarray(0, iPtr), 1));
   return geo;
 }
 
@@ -196,27 +227,46 @@ export function createDesertScene(
   skyMesh.renderOrder = -10;
   scene.add(skyMesh);
 
-  // 2. Single Seamless High-Resolution Infinite Desert Mesh (ZERO LOD rings!)
-  const terrainGeo = buildUnifiedInfiniteTerrainGeometry(190);
-  const terrainMat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: TERRAIN_VERTEX_SHADER,
-    fragmentShader: TERRAIN_FRAGMENT_SHADER,
-    uniforms: {
-      uSunDir: { value: _sunVec.clone() },
-      uTime: { value: 0 },
-      uTerrainOffset: { value: new THREE.Vector2(0, 0) },
-      uPrimaryRippleMap: { value: textures.primaryRippleMap },
-      uSecondaryRippleMap: { value: textures.secondaryRippleMap },
-      uGrainDetailMap: { value: textures.grainDetailMap },
-      uSandColorMap: { value: textures.sandColorMap },
-    },
-    toneMapped: false,
-  });
-  const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-  terrainMesh.frustumCulled = false;
-  terrainMesh.renderOrder = 0;
-  scene.add(terrainMesh);
+  // 2. 7-Level World-Space Snapped GPU Geometry Clipmap (0.5m foreground -> 5.1km horizon)
+  const clipCoreGeo = buildClipmapGeometry(CLIP_HALF_N, 0);
+  const clipRingGeo = buildClipmapGeometry(CLIP_HALF_N, CLIP_HOLE_HALF);
+  const clipMaterials: THREE.ShaderMaterial[] = [];
+
+  for (let k = 0; k < CLIP_LEVELS; k++) {
+    const cellStep = CLIP_BASE_STEP * Math.pow(2, k);
+    const hasParent = k < CLIP_LEVELS - 1 ? 1.0 : 0.0;
+    const filterDist = CLIP_FILTER_DISTS[k];
+    const parentFilterDist = k < CLIP_LEVELS - 1 ? CLIP_FILTER_DISTS[k + 1] : CLIP_FILTER_DISTS[k];
+
+    const mat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: TERRAIN_VERTEX_SHADER,
+      fragmentShader: TERRAIN_FRAGMENT_SHADER,
+      uniforms: {
+        uSunDir: { value: _sunVec.clone() },
+        uTime: { value: 0 },
+        uTerrainOffset: { value: new THREE.Vector2(0, 0) },
+        uSnapUV: { value: new THREE.Vector2(0, 0) },
+        uCellStep: { value: cellStep },
+        uFilterDist: { value: filterDist },
+        uParentFilterDist: { value: parentFilterDist },
+        uHasParent: { value: hasParent },
+        uHasCutout: { value: k > 0 ? 1.0 : 0.0 },
+        uCutoutRect: { value: new THREE.Vector4(0, 0, 0, 0) },
+        uPrimaryRippleMap: { value: textures.primaryRippleMap },
+        uSecondaryRippleMap: { value: textures.secondaryRippleMap },
+        uGrainDetailMap: { value: textures.grainDetailMap },
+        uSandColorMap: { value: textures.sandColorMap },
+      },
+      toneMapped: false,
+    });
+    clipMaterials.push(mat);
+
+    const mesh = new THREE.Mesh(k === 0 ? clipCoreGeo : clipRingGeo, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = k;
+    scene.add(mesh);
+  }
 
   // 3. Subtle Infinite Wind-Blown Sand Spindrift
   const dustCount = 520;
@@ -288,7 +338,39 @@ export function createDesertScene(
     camera.rotation.x = currentPitch;
     camera.rotation.z = 0;
     skyMesh.position.set(posX, currentCamY, posZ);
-    terrainMat.uniforms.uTerrainOffset.value.set(posX, posZ);
+
+    // Project camera into wind-aligned coordinates (u, v) and snap every clipmap level
+    // strictly to multiples of (2 * cellStep) so vertices NEVER slide over terrain curves.
+    const camU = posX * WIND_UX + posZ * WIND_UZ;
+    const camV = posX * WIND_PX + posZ * WIND_PZ;
+    let prevMinU = 0;
+    let prevMinV = 0;
+    let prevMaxU = 0;
+    let prevMaxV = 0;
+
+    for (let k = 0; k < CLIP_LEVELS; k++) {
+      const mat = clipMaterials[k];
+      const cellStep = CLIP_BASE_STEP * Math.pow(2, k);
+      const snapUnit = cellStep * 2.0;
+      const snapU = Math.round(camU / snapUnit) * snapUnit;
+      const snapV = Math.round(camV / snapUnit) * snapUnit;
+      const offX = snapU * WIND_UX + snapV * WIND_PX;
+      const offZ = snapU * WIND_UZ + snapV * WIND_PZ;
+
+      mat.uniforms.uTerrainOffset.value.set(offX, offZ);
+      mat.uniforms.uSnapUV.value.set(snapU, snapV);
+
+      if (k > 0) {
+        mat.uniforms.uCutoutRect.value.set(prevMinU, prevMinV, prevMaxU, prevMaxV);
+      }
+
+      const halfExtent = CLIP_HALF_N * cellStep;
+      prevMinU = snapU - halfExtent;
+      prevMinV = snapV - halfExtent;
+      prevMaxU = snapU + halfExtent;
+      prevMaxV = snapV + halfExtent;
+    }
+
     dustMat.uniforms.uCamXZ.value.set(posX, posZ);
   }
 
@@ -503,7 +585,9 @@ export function createDesertScene(
 
     skyMat.uniforms.uTime.value = elapsedTime;
     dustMat.uniforms.uTime.value = elapsedTime;
-    terrainMat.uniforms.uTime.value = elapsedTime;
+    for (let k = 0; k < CLIP_LEVELS; k++) {
+      clipMaterials[k].uniforms.uTime.value = elapsedTime;
+    }
 
     renderer.render(scene, camera);
     scheduleNext();
@@ -550,8 +634,11 @@ export function createDesertScene(
 
       skyGeo.dispose();
       skyMat.dispose();
-      terrainGeo.dispose();
-      terrainMat.dispose();
+      clipCoreGeo.dispose();
+      clipRingGeo.dispose();
+      for (const mat of clipMaterials) {
+        mat.dispose();
+      }
       dustGeo.dispose();
       dustMat.dispose();
       textures.dispose();
