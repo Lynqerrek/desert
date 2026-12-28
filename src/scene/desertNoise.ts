@@ -145,6 +145,82 @@ export function getDesertHeight(wx: number, wz: number, dist = 0): number {
   return megaHeight + primaryH + secondaryH + tertiaryH + hummock;
 }
 
+const _WIND_LEN = Math.hypot(WIND_DIR.x, WIND_DIR.z);
+const _WIND_UX = WIND_DIR.x / _WIND_LEN;
+const _WIND_UZ = WIND_DIR.z / _WIND_LEN;
+const _WIND_PX = -_WIND_UZ;
+const _WIND_PZ = _WIND_UX;
+const _CLIP_BASE_STEP = 0.5;
+
+/**
+ * Exact barycentric height on the literal GPU level-0 wind-aligned clipmap triangle
+ * enclosing (wx, wz). Matches buildClipmapQuadrantGeometry's alternating diagonal
+ * split (((gx + gz) & 1) === 0) bit-for-bit so collision has ZERO float/sink error.
+ */
+export function sampleRenderedTerrainHeight(
+  wx: number,
+  wz: number,
+  camX?: number,
+  camZ?: number
+): number {
+  const u = wx * _WIND_UX + wz * _WIND_UZ;
+  const v = wx * _WIND_PX + wz * _WIND_PZ;
+
+  const gx = Math.floor(u / _CLIP_BASE_STEP);
+  const gz = Math.floor(v / _CLIP_BASE_STEP);
+  const fu = u / _CLIP_BASE_STEP - gx;
+  const fv = v / _CLIP_BASE_STEP - gz;
+
+  const sampleCorner = (ix: number, iz: number): number => {
+    const cu = ix * _CLIP_BASE_STEP;
+    const cv = iz * _CLIP_BASE_STEP;
+    const cx = cu * _WIND_UX + cv * _WIND_PX;
+    const cz = cu * _WIND_UZ + cv * _WIND_PZ;
+    const dist = camX !== undefined && camZ !== undefined ? Math.hypot(cx - camX, cz - camZ) : 0;
+    return getDesertHeight(cx, cz, dist);
+  };
+
+  // Corners matching buildClipmapQuadrantGeometry:
+  // a = (gx, gz), b = (gx+1, gz), c = (gx, gz+1), d = (gx+1, gz+1)
+  const a = sampleCorner(gx, gz);
+  const b = sampleCorner(gx + 1, gz);
+  const c = sampleCorner(gx, gz + 1);
+  const d = sampleCorner(gx + 1, gz + 1);
+
+  if (((gx + gz) & 1) === 0) {
+    // Triangles (a, c, b) and (b, c, d): diagonal connects b(1,0) to c(0,1)
+    if (fu + fv <= 1.0) {
+      return a + (b - a) * fu + (c - a) * fv;
+    }
+    return d + (c - d) * (1.0 - fu) + (b - d) * (1.0 - fv);
+  }
+  // Triangles (a, c, d) and (a, d, b): diagonal connects a(0,0) to d(1,1)
+  if (fu <= fv) {
+    return a + (d - c) * fu + (c - a) * fv;
+  }
+  return a + (b - a) * fu + (d - b) * fv;
+}
+
+/** Smooth normalized surface normal computed from rendered terrain triangles. */
+export function sampleRenderedTerrainNormal(
+  wx: number,
+  wz: number,
+  out: { x: number; y: number; z: number }
+): void {
+  const eps = 0.25;
+  const hL = sampleRenderedTerrainHeight(wx - eps, wz);
+  const hR = sampleRenderedTerrainHeight(wx + eps, wz);
+  const hD = sampleRenderedTerrainHeight(wx, wz - eps);
+  const hU = sampleRenderedTerrainHeight(wx, wz + eps);
+  const nx = hL - hR;
+  const ny = 2.0 * eps;
+  const nz = hD - hU;
+  const inv = 1.0 / (Math.hypot(nx, ny, nz) || 1.0);
+  out.x = nx * inv;
+  out.y = ny * inv;
+  out.z = nz * inv;
+}
+
 export const DESERT_NOISE_GLSL = /* glsl */ `
 const vec2 WIND_DIR = vec2(0.86, 0.51);
 const vec2 WIND_PERP = vec2(-0.51, 0.86);

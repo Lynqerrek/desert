@@ -1,24 +1,48 @@
 import { useEffect, useRef, useState } from 'react';
-import { createDesertScene, type DesertSceneController } from '../scene/createDesertScene';
+import {
+  createDesertScene,
+  type CameraMode,
+  type DesertSceneController,
+} from '../scene/createDesertScene';
 
 interface DesertCanvasProps {
   drifting: boolean;
+  cameraMode: CameraMode;
   resetSignal: number;
   onUserInteract: () => void;
+  onFootstep?: (intensity: number) => void;
 }
 
-export function DesertCanvas({ drifting, resetSignal, onUserInteract }: DesertCanvasProps) {
+export function DesertCanvas({
+  drifting,
+  cameraMode,
+  resetSignal,
+  onUserInteract,
+  onFootstep,
+}: DesertCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<DesertSceneController | null>(null);
   const driftingRef = useRef(drifting);
+  const cameraModeRef = useRef<CameraMode>(cameraMode);
+  const onFootstepRef = useRef(onFootstep);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
-  // Keep latest prop ref synced without tearing down WebGL context
+  // Keep latest prop refs synced without tearing down WebGL context
   useEffect(() => {
     driftingRef.current = drifting;
     controllerRef.current?.setDrifting(drifting);
   }, [drifting]);
+
+  useEffect(() => {
+    cameraModeRef.current = cameraMode;
+    controllerRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
+
+  useEffect(() => {
+    onFootstepRef.current = onFootstep;
+    controllerRef.current?.setOnFootstep((intensity) => onFootstepRef.current?.(intensity));
+  }, [onFootstep]);
 
   // Trigger smooth camera reset when user clicks Reset
   const prevResetRef = useRef(resetSignal);
@@ -40,6 +64,8 @@ export function DesertCanvas({ drifting, resetSignal, onUserInteract }: DesertCa
     );
     controllerRef.current = controller;
     controller.setDrifting(driftingRef.current);
+    controller.setCameraMode(cameraModeRef.current);
+    controller.setOnFootstep((intensity) => onFootstepRef.current?.(intensity));
 
     return () => {
       controller.dispose();

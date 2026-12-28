@@ -7,6 +7,7 @@ export class DesertWindAudio {
   private masterGain: GainNode | null = null;
   private lfoOsc: OscillatorNode | null = null;
   private lfoOsc2: OscillatorNode | null = null;
+  private stepBuffer: AudioBuffer | null = null;
   private active = false;
 
   private ensureContext(): void {
@@ -32,6 +33,17 @@ export class DesertWindAudio {
       lastOut = (lastOut + 0.02 * white) / 1.02;
       data[i] = (b0 + b1 + b2 + lastOut * 2.2) * 0.55;
     }
+
+    // Soft granular sand crunch buffer for footsteps (~0.24s)
+    const stepLen = Math.floor(ctx.sampleRate * 0.24);
+    const stepBuffer = ctx.createBuffer(1, stepLen, ctx.sampleRate);
+    const sData = stepBuffer.getChannelData(0);
+    for (let i = 0; i < stepLen; i++) {
+      const t = i / stepLen;
+      const env = Math.sin(Math.pow(t, 0.55) * Math.PI) * Math.pow(1 - t, 1.3);
+      sData[i] = (Math.random() * 2 - 1) * env;
+    }
+    this.stepBuffer = stepBuffer;
 
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
@@ -88,6 +100,28 @@ export class DesertWindAudio {
     this.lfoOsc2 = lfo2;
   }
 
+  public playFootstep(intensity = 0.7): void {
+    if (!this.active || !this.ctx || !this.stepBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.stepBuffer;
+    src.playbackRate.value = 0.86 + Math.random() * 0.28;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 540 + Math.random() * 240 + intensity * 180;
+    filter.Q.value = 0.9;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.06 + intensity * 0.075, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+  }
+
   public setEnabled(enabled: boolean): boolean {
     this.active = enabled;
     if (enabled) {
@@ -118,5 +152,6 @@ export class DesertWindAudio {
     }
     this.ctx = null;
     this.masterGain = null;
+    this.stepBuffer = null;
   }
 }

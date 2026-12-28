@@ -1,6 +1,10 @@
 import * as THREE from 'three';
-import { getDesertHeight, SUN_DIRECTION } from './desertNoise';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { getDesertHeight, sampleRenderedTerrainHeight, SUN_DIRECTION } from './desertNoise';
 import { createDesertTextures, type DesertTextureSet } from './desertTextures';
+import { createCharacterTextures } from './characterTextures';
+import { createHumanBody, type ShadowCapsule } from './createHumanBody';
+import { createDesertCharacterEffects } from './desertEffects';
 import {
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
@@ -10,8 +14,12 @@ import {
   WIND_DRIFT_VERTEX_SHADER,
 } from './desertShaders';
 
+export type CameraMode = 'third-person' | 'aerial';
+
 export interface DesertSceneController {
   setDrifting: (drifting: boolean) => void;
+  setCameraMode: (mode: CameraMode) => void;
+  setOnFootstep: (cb: ((intensity: number) => void) | null) => void;
   resetView: () => void;
   dispose: () => void;
 }
@@ -23,6 +31,18 @@ const _worldUp = new THREE.Vector3(0, 1, 0);
 const _projScreenMatrix = new THREE.Matrix4();
 const _frustum = new THREE.Frustum();
 const _quadBox = new THREE.Box3();
+const _footL = new THREE.Vector3();
+const _footR = new THREE.Vector3();
+const _camTargetPos = new THREE.Vector3();
+const _lookTarget = new THREE.Vector3();
+const _camLookCur = new THREE.Vector3();
+
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * (1 - Math.exp(-lambda * dt));
+}
 
 function detectSoftwareWebGL(): boolean {
   const probeCanvas = document.createElement('canvas');
@@ -199,6 +219,8 @@ export function createDesertScene(
     onWebGLUnavailable();
     return {
       setDrifting: () => {},
+      setCameraMode: () => {},
+      setOnFootstep: () => {},
       resetView: () => {},
       dispose: () => {},
     };
@@ -208,17 +230,41 @@ export function createDesertScene(
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NoToneMapping;
+  // ACES Filmic tone mapping applies ONLY to standard/physical character materials
+  // (existing sky, terrain, and dust shaders already have toneMapped: false).
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = false;
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x1f1928);
 
+  // Subtle environment reflections for forged brass clasps, pewter canteen, cornea eyes, and leather
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.24;
+  pmremGenerator.dispose();
+
+  // Warm/cool dusk 3-point lighting rig matched strictly to SUN_DIRECTION
+  const sunKeyLight = new THREE.DirectionalLight(0xff8440, 2.35);
+  sunKeyLight.position.copy(_sunVec).multiplyScalar(40);
+  scene.add(sunKeyLight);
+  scene.add(sunKeyLight.target);
+
+  const twilightHemi = new THREE.HemisphereLight(0x63619c, 0x7c482e, 0.82);
+  scene.add(twilightHemi);
+
+  const antiSunRim = new THREE.DirectionalLight(0x9e5d6b, 0.48);
+  antiSunRim.position.set(-_sunVec.x * 24, 12, -_sunVec.z * 24);
+  scene.add(antiSunRim);
+  scene.add(antiSunRim.target);
+
   const camera = new THREE.PerspectiveCamera(
     54,
     (container.clientWidth || window.innerWidth) / Math.max(container.clientHeight || window.innerHeight, 1),
-    0.25,
+    0.18,
     4600
   );
 
@@ -330,17 +376,58 @@ export function createDesertScene(
   dustPoints.renderOrder = 10;
   scene.add(dustPoints);
 
+  // 4. Realistic Procedural Human Traveler + Terrain Shadow / Footprints / Puffs
+  const charTextures = createCharacterTextures(renderer);
+  const human = createHumanBody(charTextures);
+  scene.add(human.root);
+
+  const effects = createDesertCharacterEffects(charTextures.footprintMap, textures.dustSpriteMap);
+  scene.add(effects.group);
+
+  const shadowCapsules: ShadowCapsule[] = Array.from({ length: 10 }, () => ({
+    ax: 0,
+    ay: 0,
+    az: 0,
+    bx: 0,
+    by: 0,
+    bz: 0,
+    r: 0.1,
+  }));
+
   const startPose = findScenicStart();
+  let cameraMode: CameraMode = 'third-person';
+  let onFootstepCb: ((intensity: number) => void) | null = null;
+
+  // Player kinematic state (ground-locked on exact rendered dune triangles)
+  let playerX = startPose.x;
+  let playerZ = startPose.z;
+  let playerY = sampleRenderedTerrainHeight(playerX, playerZ);
+  let playerVelX = 0;
+  let playerVelZ = 0;
+  let playerVelY = 0;
+  let playerGrounded = true;
+  let playerYaw = startPose.yaw + 0.12;
+  let prevPlayerYaw = playerYaw;
+  let jumpBuffer = 0;
+  let prevSpacePressed = false;
+
+  // Third-person orbit camera state (slightly right-of-shoulder cinematic framing)
+  let tpOrbitYaw = startPose.yaw - 0.12;
+  let tpTargetOrbitYaw = tpOrbitYaw;
+  let tpOrbitPitch = 0.2;
+  let tpTargetOrbitPitch = 0.2;
+  let tpDistance = 3.95;
+  let tpTargetDistance = 3.95;
+
+  // Aerial free-glide camera state (preserved mode)
   let posX = startPose.x;
   let posZ = startPose.z;
   let velX = 0;
   let velZ = 0;
-
   let targetYaw = startPose.yaw;
   let currentYaw = startPose.yaw;
   let targetPitch = startPose.pitch;
   let currentPitch = startPose.pitch;
-
   let targetAltitude = startPose.altitude;
   let currentAltitude = startPose.altitude;
   let currentCamY = getDesertHeight(posX, posZ) + currentAltitude;
@@ -358,13 +445,46 @@ export function createDesertScene(
   let lastPointerY = 0;
   let activePinchDist: number | null = null;
 
+  // Initialize character & shadow pose immediately on frame 0
+  human.update({
+    dt: 0.016,
+    elapsed: 0,
+    worldX: playerX,
+    worldY: playerY,
+    worldZ: playerZ,
+    yaw: playerYaw,
+    speed: 0,
+    maxRunSpeed: 5.8,
+    turnRate: 0,
+    slopeAhead: 0,
+    isGrounded: true,
+    verticalVel: 0,
+    velX: 0,
+    velZ: 0,
+  });
+  const initCapCount = human.getShadowCapsules(shadowCapsules);
+  human.getLeftFootWorld(_footL);
+  human.getRightFootWorld(_footR);
+  effects.updateShadow(playerX, playerZ, shadowCapsules, initCapCount, _footL, _footR);
+
+  // Set initial third-person camera position cleanly with zero jump on mount
+  const initSinY = Math.sin(tpOrbitYaw);
+  const initCosY = Math.cos(tpOrbitYaw);
+  const initCosP = Math.cos(tpOrbitPitch);
+  const initSinP = Math.sin(tpOrbitPitch);
+  _lookTarget.set(playerX + initCosY * 0.14, playerY + 0.94, playerZ - initSinY * 0.14);
+  _camLookCur.copy(_lookTarget);
+  const initCamX = _lookTarget.x + initSinY * initCosP * tpDistance;
+  const initCamZ = _lookTarget.z + initCosY * initCosP * tpDistance;
+  camera.position.set(
+    initCamX,
+    Math.max(sampleRenderedTerrainHeight(initCamX, initCamZ) + 0.52, _lookTarget.y + initSinP * tpDistance + 0.18),
+    initCamZ
+  );
+  camera.lookAt(_camLookCur);
+
   function applyCameraTransform(): void {
-    camera.position.set(posX, currentCamY, posZ);
-    camera.rotation.order = 'YXZ';
-    camera.rotation.y = currentYaw;
-    camera.rotation.x = currentPitch;
-    camera.rotation.z = 0;
-    skyMesh.position.set(posX, currentCamY, posZ);
+    skyMesh.position.copy(camera.position);
 
     camera.updateMatrixWorld();
     _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -372,8 +492,10 @@ export function createDesertScene(
 
     // Project camera into wind-aligned coordinates (u, v) and snap every clipmap level
     // strictly to multiples of (2 * cellStep) so vertices NEVER slide over terrain curves.
-    const camU = posX * WIND_UX + posZ * WIND_UZ;
-    const camV = posX * WIND_PX + posZ * WIND_PZ;
+    const refX = camera.position.x;
+    const refZ = camera.position.z;
+    const camU = refX * WIND_UX + refZ * WIND_UZ;
+    const camV = refX * WIND_PX + refZ * WIND_PZ;
     let prevMinU = 0;
     let prevMinV = 0;
     let prevMaxU = 0;
@@ -390,7 +512,7 @@ export function createDesertScene(
 
       mat.uniforms.uTerrainOffset.value.set(offX, offZ);
       mat.uniforms.uSnapUV.value.set(snapU, snapV);
-      mat.uniforms.uCamXZ.value.set(posX, posZ);
+      mat.uniforms.uCamXZ.value.set(refX, refZ);
       mat.uniforms.uCamUV.value.set(camU, camV);
 
       if (k > 0) {
@@ -437,7 +559,7 @@ export function createDesertScene(
       prevMaxV = snapV + halfExtent;
     }
 
-    dustMat.uniforms.uCamXZ.value.set(posX, posZ);
+    dustMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
   }
 
   applyCameraTransform();
@@ -466,9 +588,15 @@ export function createDesertScene(
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
 
-    const sens = 0.0032;
-    targetYaw -= dx * sens;
-    targetPitch = THREE.MathUtils.clamp(targetPitch - dy * sens, -0.78, 0.92);
+    if (cameraMode === 'third-person') {
+      const sens = 0.0046;
+      tpTargetOrbitYaw -= dx * sens;
+      tpTargetOrbitPitch = THREE.MathUtils.clamp(tpTargetOrbitPitch + dy * sens, -0.34, 0.98);
+    } else {
+      const sens = 0.0032;
+      targetYaw -= dx * sens;
+      targetPitch = THREE.MathUtils.clamp(targetPitch - dy * sens, -0.78, 0.92);
+    }
   };
 
   const onPointerUp = (e: PointerEvent) => {
@@ -481,7 +609,11 @@ export function createDesertScene(
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
     const zoomFactor = Math.exp(e.deltaY * 0.0012);
-    targetAltitude = THREE.MathUtils.clamp(targetAltitude * zoomFactor, 1.5, 62.0);
+    if (cameraMode === 'third-person') {
+      tpTargetDistance = THREE.MathUtils.clamp(tpTargetDistance * zoomFactor, 1.4, 14.5);
+    } else {
+      targetAltitude = THREE.MathUtils.clamp(targetAltitude * zoomFactor, 1.5, 62.0);
+    }
   };
 
   const onTouchMove = (e: TouchEvent) => {
@@ -491,7 +623,11 @@ export function createDesertScene(
       const dist = Math.hypot(dx, dy);
       if (activePinchDist !== null && dist > 10) {
         const scale = activePinchDist / dist;
-        targetAltitude = THREE.MathUtils.clamp(targetAltitude * scale, 1.5, 62.0);
+        if (cameraMode === 'third-person') {
+          tpTargetDistance = THREE.MathUtils.clamp(tpTargetDistance * scale, 1.4, 14.5);
+        } else {
+          targetAltitude = THREE.MathUtils.clamp(targetAltitude * scale, 1.5, 62.0);
+        }
       }
       activePinchDist = dist;
     }
@@ -514,14 +650,23 @@ export function createDesertScene(
       code === 'ArrowRight' ||
       code === 'ShiftLeft' ||
       code === 'ShiftRight' ||
+      code === 'Space' ||
       code === 'KeyQ' ||
       code === 'KeyE'
     ) {
+      if (code === 'Space' && cameraMode === 'third-person') {
+        e.preventDefault();
+        if (!prevSpacePressed) {
+          jumpBuffer = 0.16;
+        }
+        prevSpacePressed = true;
+      }
       keys.add(code);
     }
   };
 
   const onKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'Space') prevSpacePressed = false;
     keys.delete(e.code);
   };
 
@@ -591,12 +736,9 @@ export function createDesertScene(
     if (disposed || contextLost) return;
 
     const now = performance.now();
-    const dt = Math.min((now - lastFrameMs) / 1000, 0.1);
+    const dt = Math.min((now - lastFrameMs) / 1000, 0.06);
     lastFrameMs = now;
     elapsedTime += dt;
-
-    _forward.set(-Math.sin(currentYaw), 0, -Math.cos(currentYaw)).normalize();
-    _right.crossVectors(_forward, _worldUp).normalize();
 
     let moveF = 0;
     let moveR = 0;
@@ -604,47 +746,224 @@ export function createDesertScene(
     if (keys.has('KeyS') || keys.has('ArrowDown')) moveF -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) moveR += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) moveR -= 1;
+    const isSprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
 
-    if (keys.has('KeyE')) {
-      targetAltitude = THREE.MathUtils.clamp(targetAltitude + 18 * dt, 1.5, 62.0);
-    }
-    if (keys.has('KeyQ')) {
-      targetAltitude = THREE.MathUtils.clamp(targetAltitude - 18 * dt, 1.5, 62.0);
-    }
+    if (cameraMode === 'third-person') {
+      human.root.visible = true;
+      effects.setVisible(true);
 
-    const boost = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 2.6 : 1.0;
-    const altScale = 0.65 + (currentAltitude / 62.0) * 1.45;
-    const userSpeed = 16.0 * boost * altScale;
+      // Move traveler relative to camera horizontal orbit direction
+      _forward.set(-Math.sin(tpOrbitYaw), 0, -Math.cos(tpOrbitYaw)).normalize();
+      _right.crossVectors(_forward, _worldUp).normalize();
 
-    let desiredVX = 0;
-    let desiredVZ = 0;
+      const groundHere = sampleRenderedTerrainHeight(playerX, playerZ, camera.position.x, camera.position.z);
+      const fwdX = -Math.sin(playerYaw);
+      const fwdZ = -Math.cos(playerYaw);
+      const groundAhead = sampleRenderedTerrainHeight(
+        playerX + fwdX * 1.1,
+        playerZ + fwdZ * 1.1,
+        camera.position.x,
+        camera.position.z
+      );
+      const slopeAhead = (groundAhead - groundHere) / 1.1;
 
-    if (moveF !== 0 || moveR !== 0) {
-      const invLen = 1 / Math.hypot(moveF, moveR);
-      desiredVX = (_forward.x * moveF + _right.x * moveR) * invLen * userSpeed;
-      desiredVZ = (_forward.z * moveF + _right.z * moveR) * invLen * userSpeed;
-    } else if (drifting) {
-      const glideSpeed = 4.6 * (0.72 + (currentAltitude / 62.0) * 0.9);
-      desiredVX = _forward.x * glideSpeed;
-      desiredVZ = _forward.z * glideSpeed;
-    }
+      const maxWalk = 2.45;
+      const maxRun = 5.85;
+      // Gently slow steep uphill climbs for grounded physical weight
+      const slopeSpeedScale = THREE.MathUtils.clamp(1.0 - slopeAhead * 0.42, 0.68, 1.15);
+      const targetSpeed = (isSprinting ? maxRun : maxWalk) * slopeSpeedScale;
 
-    velX = THREE.MathUtils.damp(velX, desiredVX, 3.2, dt);
-    velZ = THREE.MathUtils.damp(velZ, desiredVZ, 3.2, dt);
+      let desiredVX = 0;
+      let desiredVZ = 0;
+      const hasMove = moveF !== 0 || moveR !== 0;
 
-    posX += velX * dt;
-    posZ += velZ * dt;
+      if (hasMove) {
+        const invLen = 1 / Math.hypot(moveF, moveR);
+        const dirX = (_forward.x * moveF + _right.x * moveR) * invLen;
+        const dirZ = (_forward.z * moveF + _right.z * moveR) * invLen;
+        desiredVX = dirX * targetSpeed;
+        desiredVZ = dirZ * targetSpeed;
 
-    currentYaw = THREE.MathUtils.damp(currentYaw, targetYaw, 8.5, dt);
-    currentPitch = THREE.MathUtils.damp(currentPitch, targetPitch, 8.5, dt);
-    currentAltitude = THREE.MathUtils.damp(currentAltitude, targetAltitude, 5.2, dt);
+        // Smoothly rotate traveler to face travel direction
+        const targetFacing = Math.atan2(-dirX, -dirZ);
+        playerYaw = dampAngle(playerYaw, targetFacing, 9.5, dt);
+      }
 
-    const groundY = getDesertHeight(posX, posZ);
-    const aheadY = getDesertHeight(posX + _forward.x * 12, posZ + _forward.z * 12);
-    const desiredCamY = Math.max(groundY, groundY * 0.7 + aheadY * 0.3) + currentAltitude;
-    currentCamY = THREE.MathUtils.damp(currentCamY, desiredCamY, 3.8, dt);
-    if (currentCamY < groundY + 1.35) {
-      currentCamY = groundY + 1.35;
+      const accelLambda = hasMove ? 7.8 : 9.2;
+      playerVelX = THREE.MathUtils.damp(playerVelX, desiredVX, accelLambda, dt);
+      playerVelZ = THREE.MathUtils.damp(playerVelZ, desiredVZ, accelLambda, dt);
+
+      playerX += playerVelX * dt;
+      playerZ += playerVelZ * dt;
+
+      // Vertical jump & gravity physics over undulating dunes
+      if (jumpBuffer > 0) jumpBuffer = Math.max(0, jumpBuffer - dt);
+      if (playerGrounded && jumpBuffer > 0) {
+        playerVelY = 6.2;
+        playerGrounded = false;
+        jumpBuffer = 0;
+        effects.spawnFootstep(playerX, playerY, playerZ, playerYaw, true, 0.85);
+        effects.spawnFootstep(playerX, playerY, playerZ, playerYaw, false, 0.85);
+      }
+
+      const groundNext = sampleRenderedTerrainHeight(playerX, playerZ, camera.position.x, camera.position.z);
+      if (!playerGrounded) {
+        playerVelY -= 16.5 * dt;
+        playerY += playerVelY * dt;
+        if (playerY <= groundNext) {
+          playerY = groundNext;
+          playerGrounded = true;
+          onFootstepCb?.(0.95);
+          playerVelY = 0;
+        }
+      } else {
+        // Stay flush on dune crests and troughs unless moving fast off a sharp lip
+        playerY = groundNext;
+        playerVelY = 0;
+      }
+
+      const horizSpeed = Math.hypot(playerVelX, playerVelZ);
+      let yawDelta = playerYaw - prevPlayerYaw;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      const turnRate = dt > 0.0001 ? yawDelta / dt : 0;
+      prevPlayerYaw = playerYaw;
+
+      // Update articulated realistic human rig + scarf physics
+      human.update({
+        dt,
+        elapsed: elapsedTime,
+        worldX: playerX,
+        worldY: playerY,
+        worldZ: playerZ,
+        yaw: playerYaw,
+        speed: horizSpeed,
+        maxRunSpeed: maxRun,
+        turnRate,
+        slopeAhead,
+        isGrounded: playerGrounded,
+        verticalVel: playerVelY,
+        velX: playerVelX,
+        velZ: playerVelZ,
+        onFootStrike: (fx, fy, fz, heading, isLeft, intensity) => {
+          effects.spawnFootstep(fx, fy, fz, heading, isLeft, intensity);
+          onFootstepCb?.(intensity);
+        },
+      });
+
+      // Update analytic terrain-conforming dusk capsule shadow + footprints + dust puffs
+      const capCount = human.getShadowCapsules(shadowCapsules);
+      human.getLeftFootWorld(_footL);
+      human.getRightFootWorld(_footR);
+      effects.updateShadow(playerX, playerZ, shadowCapsules, capCount, _footL, _footR);
+      effects.updateParticles(dt);
+
+      // Keep sun key & rim lights tracking around player for crisp precision
+      sunKeyLight.position.set(playerX + _sunVec.x * 28, playerY + _sunVec.y * 28, playerZ + _sunVec.z * 28);
+      sunKeyLight.target.position.set(playerX, playerY + 1.0, playerZ);
+      sunKeyLight.target.updateMatrixWorld();
+
+      antiSunRim.position.set(playerX - _sunVec.x * 18, playerY + 9, playerZ - _sunVec.z * 18);
+      antiSunRim.target.position.set(playerX, playerY + 1.0, playerZ);
+      antiSunRim.target.updateMatrixWorld();
+
+      // Smooth third-person orbit camera with subtle over-shoulder rule-of-thirds offset & terrain guard
+      tpOrbitYaw = dampAngle(tpOrbitYaw, tpTargetOrbitYaw, 10.5, dt);
+      tpOrbitPitch = THREE.MathUtils.damp(tpOrbitPitch, tpTargetOrbitPitch, 10.5, dt);
+      tpDistance = THREE.MathUtils.damp(tpDistance, tpTargetDistance, 8.5, dt);
+
+      const sinOY = Math.sin(tpOrbitYaw);
+      const cosOY = Math.cos(tpOrbitYaw);
+      const cosOP = Math.cos(tpOrbitPitch);
+      const sinOP = Math.sin(tpOrbitPitch);
+
+      // Slight right shoulder offset fades smoothly to center at extreme close-up inspection
+      const shoulderScale = THREE.MathUtils.smoothstep(tpDistance, 1.8, 3.8) * 0.18;
+      _lookTarget.set(
+        playerX + cosOY * shoulderScale,
+        playerY + 0.94 + (tpDistance < 2.4 ? 0.14 * (1 - (tpDistance - 1.4) / 1.0) : 0),
+        playerZ - sinOY * shoulderScale
+      );
+      _camLookCur.x = THREE.MathUtils.damp(_camLookCur.x, _lookTarget.x, 12, dt);
+      _camLookCur.y = THREE.MathUtils.damp(_camLookCur.y, _lookTarget.y, 10, dt);
+      _camLookCur.z = THREE.MathUtils.damp(_camLookCur.z, _lookTarget.z, 12, dt);
+
+      const desiredCamX = _camLookCur.x + sinOY * cosOP * tpDistance;
+      const desiredCamZ = _camLookCur.z + cosOY * cosOP * tpDistance;
+      const camGroundY = Math.max(
+        sampleRenderedTerrainHeight(desiredCamX, desiredCamZ, camera.position.x, camera.position.z),
+        sampleRenderedTerrainHeight(
+          (desiredCamX + _camLookCur.x) * 0.5,
+          (desiredCamZ + _camLookCur.z) * 0.5,
+          camera.position.x,
+          camera.position.z
+        ) - 0.18
+      );
+      const desiredCamY = Math.max(camGroundY + 0.48, _camLookCur.y + sinOP * tpDistance + 0.14);
+
+      _camTargetPos.set(desiredCamX, desiredCamY, desiredCamZ);
+      camera.position.x = THREE.MathUtils.damp(camera.position.x, _camTargetPos.x, 12, dt);
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, _camTargetPos.y, 10, dt);
+      camera.position.z = THREE.MathUtils.damp(camera.position.z, _camTargetPos.z, 12, dt);
+      // Hard terrain floor guard so damped camera motion never dips below sharp sand crests
+      const hardFloorY = sampleRenderedTerrainHeight(camera.position.x, camera.position.z) + 0.36;
+      if (camera.position.y < hardFloorY) camera.position.y = hardFloorY;
+      camera.lookAt(_camLookCur);
+    } else {
+      // Aerial free-glide mode (original Dusk Dunes experience)
+      human.root.visible = false;
+      effects.setVisible(false);
+
+      _forward.set(-Math.sin(currentYaw), 0, -Math.cos(currentYaw)).normalize();
+      _right.crossVectors(_forward, _worldUp).normalize();
+
+      if (keys.has('KeyE')) {
+        targetAltitude = THREE.MathUtils.clamp(targetAltitude + 18 * dt, 1.5, 62.0);
+      }
+      if (keys.has('KeyQ')) {
+        targetAltitude = THREE.MathUtils.clamp(targetAltitude - 18 * dt, 1.5, 62.0);
+      }
+
+      const boost = isSprinting ? 2.6 : 1.0;
+      const altScale = 0.65 + (currentAltitude / 62.0) * 1.45;
+      const userSpeed = 16.0 * boost * altScale;
+
+      let desiredVX = 0;
+      let desiredVZ = 0;
+
+      if (moveF !== 0 || moveR !== 0) {
+        const invLen = 1 / Math.hypot(moveF, moveR);
+        desiredVX = (_forward.x * moveF + _right.x * moveR) * invLen * userSpeed;
+        desiredVZ = (_forward.z * moveF + _right.z * moveR) * invLen * userSpeed;
+      } else if (drifting) {
+        const glideSpeed = 4.6 * (0.72 + (currentAltitude / 62.0) * 0.9);
+        desiredVX = _forward.x * glideSpeed;
+        desiredVZ = _forward.z * glideSpeed;
+      }
+
+      velX = THREE.MathUtils.damp(velX, desiredVX, 3.2, dt);
+      velZ = THREE.MathUtils.damp(velZ, desiredVZ, 3.2, dt);
+
+      posX += velX * dt;
+      posZ += velZ * dt;
+
+      currentYaw = THREE.MathUtils.damp(currentYaw, targetYaw, 8.5, dt);
+      currentPitch = THREE.MathUtils.damp(currentPitch, targetPitch, 8.5, dt);
+      currentAltitude = THREE.MathUtils.damp(currentAltitude, targetAltitude, 5.2, dt);
+
+      const groundY = getDesertHeight(posX, posZ);
+      const aheadY = getDesertHeight(posX + _forward.x * 12, posZ + _forward.z * 12);
+      const desiredCamY = Math.max(groundY, groundY * 0.7 + aheadY * 0.3) + currentAltitude;
+      currentCamY = THREE.MathUtils.damp(currentCamY, desiredCamY, 3.8, dt);
+      if (currentCamY < groundY + 1.35) {
+        currentCamY = groundY + 1.35;
+      }
+
+      camera.position.set(posX, currentCamY, posZ);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = currentYaw;
+      camera.rotation.x = currentPitch;
+      camera.rotation.z = 0;
     }
 
     applyCameraTransform();
@@ -666,6 +985,46 @@ export function createDesertScene(
     setDrifting: (next: boolean) => {
       drifting = next;
     },
+    setCameraMode: (nextMode: CameraMode) => {
+      if (nextMode === cameraMode) return;
+      cameraMode = nextMode;
+      if (nextMode === 'third-person') {
+        // Place traveler neatly beneath current aerial view
+        playerX = posX;
+        playerZ = posZ;
+        playerY = sampleRenderedTerrainHeight(playerX, playerZ);
+        playerYaw = currentYaw;
+        prevPlayerYaw = currentYaw;
+        playerVelX = 0;
+        playerVelZ = 0;
+        playerVelY = 0;
+        playerGrounded = true;
+        tpOrbitYaw = currentYaw;
+        tpTargetOrbitYaw = currentYaw;
+        tpOrbitPitch = 0.2;
+        tpTargetOrbitPitch = 0.2;
+        tpDistance = 3.95;
+        tpTargetDistance = 3.95;
+        _camLookCur.set(playerX, playerY + 0.94, playerZ);
+      } else {
+        // Launch aerial view seamlessly from behind the traveler
+        posX = camera.position.x;
+        posZ = camera.position.z;
+        const g = getDesertHeight(posX, posZ);
+        targetAltitude = Math.max(2.4, camera.position.y - g);
+        currentAltitude = targetAltitude;
+        currentCamY = camera.position.y;
+        targetYaw = tpOrbitYaw;
+        currentYaw = tpOrbitYaw;
+        targetPitch = -0.055;
+        currentPitch = -0.055;
+        velX = 0;
+        velZ = 0;
+      }
+    },
+    setOnFootstep: (cb) => {
+      onFootstepCb = cb;
+    },
     resetView: () => {
       const p = findScenicStart();
       posX = p.x;
@@ -679,6 +1038,24 @@ export function createDesertScene(
       currentPitch = p.pitch;
       currentAltitude = p.altitude;
       currentCamY = getDesertHeight(posX, posZ) + p.altitude;
+
+      playerX = p.x;
+      playerZ = p.z;
+      playerY = sampleRenderedTerrainHeight(playerX, playerZ);
+      playerVelX = 0;
+      playerVelZ = 0;
+      playerVelY = 0;
+      playerGrounded = true;
+      playerYaw = p.yaw + 0.12;
+      prevPlayerYaw = playerYaw;
+      tpOrbitYaw = p.yaw - 0.12;
+      tpTargetOrbitYaw = tpOrbitYaw;
+      tpOrbitPitch = 0.2;
+      tpTargetOrbitPitch = 0.2;
+      tpDistance = 3.95;
+      tpTargetDistance = 3.95;
+      _camLookCur.set(playerX, playerY + 0.94, playerZ);
+
       applyCameraTransform();
     },
     dispose: () => {
@@ -697,6 +1074,11 @@ export function createDesertScene(
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
+
+      human.dispose();
+      effects.dispose();
+      charTextures.dispose();
+      envTex.dispose();
 
       skyGeo.dispose();
       skyMat.dispose();
