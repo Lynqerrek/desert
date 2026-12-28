@@ -33,12 +33,14 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3.0 - 2.0 * t);
 }
 
-export function hash12(px: number, py: number): number {
-  const fx = fract(px * 0.1031);
-  const fy = fract(py * 0.1031);
-  const d = fx * (fy + 33.33) + fy * (fx + 33.33) + fx * (fx + 33.33);
+function hashCorners(fx: number, fy: number): number {
+  const d = fx * (fx + 2.0 * fy + 66.66) + fy * 33.33;
   const x = fx + d;
   return fract((x + fy + d) * x);
+}
+
+export function hash12(px: number, py: number): number {
+  return hashCorners(fract(px * 0.1031), fract(py * 0.1031));
 }
 
 export function valueNoise(x: number, y: number): number {
@@ -50,10 +52,15 @@ export function valueNoise(x: number, y: number): number {
   const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
   const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
 
-  const a = hash12(ix, iy);
-  const b = hash12(ix + 1, iy);
-  const c = hash12(ix, iy + 1);
-  const d = hash12(ix + 1, iy + 1);
+  const fx0 = fract(ix * 0.1031);
+  const fx1 = fract((ix + 1) * 0.1031);
+  const fy0 = fract(iy * 0.1031);
+  const fy1 = fract((iy + 1) * 0.1031);
+
+  const a = hashCorners(fx0, fy0);
+  const b = hashCorners(fx1, fy0);
+  const c = hashCorners(fx0, fy1);
+  const d = hashCorners(fx1, fy1);
 
   const ab = a + (b - a) * ux;
   return ab + (c + (d - c) * ux - ab) * uy;
@@ -285,9 +292,10 @@ const float SECONDARY_MEAN = 0.396;
 const float TERTIARY_MEAN = 0.634;
 
 float dHash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
+  vec2 q = fract(p * 0.1031);
+  float d = q.x * (q.x + 2.0 * q.y + 66.66) + q.y * 33.33;
+  q += d;
+  return fract((q.x + q.y) * q.x);
 }
 
 float dValueNoise(vec2 p) {
@@ -295,17 +303,16 @@ float dValueNoise(vec2 p) {
   vec2 f = fract(p);
   vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 
-  // Vectorized 4-corner hash (matches dHash12 bit-for-bit in fewer ALU ops)
-  vec4 ix = vec4(i.x, i.x + 1.0, i.x, i.x + 1.0);
-  vec4 iy = vec4(i.y, i.y, i.y + 1.0, i.y + 1.0);
-  vec4 px = fract(ix * 0.1031);
-  vec4 py = fract(iy * 0.1031);
-  vec4 pz = px;
-  vec4 d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33);
+  // Only 2 distinct X and 2 distinct Y lattice coordinates -> 4 fract ops instead of 8,
+  // and pz === px algebraically so the redundant 3rd vec4 register is eliminated.
+  vec2 fx2 = fract(vec2(i.x, i.x + 1.0) * 0.1031);
+  vec2 fy2 = fract(vec2(i.y, i.y + 1.0) * 0.1031);
+  vec4 px = fx2.xyxy;
+  vec4 py = fy2.xxyy;
+  vec4 d = px * (px + 2.0 * py + 66.66) + py * 33.33;
   px += d;
   py += d;
-  pz += d;
-  vec4 h = fract((px + py) * pz);
+  vec4 h = fract((px + py) * px);
 
   return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
 }
@@ -320,11 +327,7 @@ float dRidge(float v, float sharpness, float cuspEps) {
   return pow(r, sharpness);
 }
 
-float sampleDesertHeightDist(vec2 w, float dist) {
-  float fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
-  float tertDetail = 1.0 - smoothstep(260.0, 820.0, dist);
-  float secDetail = 1.0 - smoothstep(900.0, 1650.0, dist);
-
+float sampleDesertHeightWeights(vec2 w, float fineFade, float tertDetail, float secDetail) {
   float basinRaw = dValueNoise(w * 0.00105 + vec2(11.4, -7.3));
   float basinMod = 0.62 + 0.72 * basinRaw;
 
@@ -378,7 +381,56 @@ float sampleDesertHeightDist(vec2 w, float dist) {
   return megaHeight + primaryH + secondaryH + tertiaryH + hummock;
 }
 
+float sampleDesertHeightDist(vec2 w, float dist) {
+  float fineFade = 1.0 - smoothstep(80.0, 260.0, dist);
+  float tertDetail = 1.0 - smoothstep(260.0, 820.0, dist);
+  float secDetail = 1.0 - smoothstep(900.0, 1650.0, dist);
+  return sampleDesertHeightWeights(w, fineFade, tertDetail, secDetail);
+}
+
+// Branchless exact dist = 0 heightfield for near-field particle & shadow shaders.
+float sampleDesertHeightFull(vec2 w) {
+  float basinRaw = dValueNoise(w * 0.00105 + vec2(11.4, -7.3));
+  float basinMod = 0.62 + 0.72 * basinRaw;
+
+  vec2 w0026 = w * 0.0026;
+  vec2 w0068 = w * 0.0068;
+  float warpX =
+    dSnoise(w0026 + vec2(4.1, 9.2)) * 58.0 +
+    dSnoise(w0068 + vec2(-3.7, 2.4)) * 18.0;
+  float warpZ =
+    dSnoise(w0026 + vec2(-8.3, 3.5)) * 58.0 +
+    dSnoise(w0068 + vec2(6.1, -5.2)) * 18.0;
+
+  vec2 p = w + vec2(warpX, warpZ);
+
+  float u = dot(p, WIND_DIR);
+  float v = dot(p, WIND_PERP);
+
+  float megaRaw = dSnoise(p * 0.0021 + vec2(2.2, -4.7));
+  float megaHeight = dRidge(megaRaw, 1.35, 0.09) * 26.0 * basinMod;
+
+  float primaryPhase = dSnoise(vec2(u * 0.0076 + 1.3, v * 0.0038 - 2.1));
+  float pArg = (u + primaryPhase * 28.0) * 0.044 + dSnoise(p * 0.0044) * 2.2;
+  float primaryCrest = dRidge(sin(pArg - 0.42 * sin(pArg)), 1.32, 0.085);
+
+  vec2 s = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+  float secondaryRaw = dSnoise(vec2(s.x * 0.0115 + 17.3, s.y * 0.0078 - 11.1));
+  float sArg = (u * 0.072 - v * 0.021) + secondaryRaw * 3.1;
+  float secondaryCrest = dRidge(sin(sArg - 0.34 * sin(sArg)), 1.48, 0.13);
+
+  float tertiary = dRidge(dSnoise(s * 0.026 + vec2(-5.2, 8.4)), 1.55, 0.14);
+  float hummock = dSnoise(w * 0.055 + vec2(3.1, -1.7)) * 0.42;
+
+  float ridgeMod = 0.58 + 0.56 * dValueNoise(w * 0.0052 + vec2(-14.0, 6.5));
+  return megaHeight +
+    primaryCrest * 13.5 * ridgeMod * basinMod +
+    secondaryCrest * 4.2 * (0.45 + 0.55 * basinRaw) +
+    tertiary * 1.95 * (0.5 + 0.5 * ridgeMod) +
+    hummock;
+}
+
 float sampleDesertHeight(vec2 w) {
-  return sampleDesertHeightDist(w, 0.0);
+  return sampleDesertHeightFull(w);
 }
 `;

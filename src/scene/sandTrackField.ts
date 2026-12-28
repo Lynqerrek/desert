@@ -5,6 +5,7 @@ export const TRACK_WORLD_SPAN = 16.0; // 16m x 16m rolling torus trail window
 export const TRACK_RES = 1024; // 1.5625 cm per texel — 9x sharper texel density than 384/18m
 export const TRACK_RELIEF_METERS = 0.14; // Physical max displacement amplitude for 1:1 POM/normal/shadow match
 
+const TRACK_MASK = TRACK_RES - 1;
 const CHUNK_SIZE = 32; // 32x32 texels (0.5m x 0.5m) per chunk
 export const TRACK_CHUNK_GRID = TRACK_RES / CHUNK_SIZE; // 32x32 chunks
 const CHUNK_COUNT = TRACK_CHUNK_GRID * TRACK_CHUNK_GRID;
@@ -24,8 +25,7 @@ function clampByte(v: number): number {
 }
 
 function wrapIndex(i: number): number {
-  const m = i & (TRACK_RES - 1);
-  return m < 0 ? m + TRACK_RES : m;
+  return i & TRACK_MASK;
 }
 
 function wrapChunk(c: number): number {
@@ -94,8 +94,8 @@ export interface SandTrackField {
     windSpeed?: number,
     onAvalancheGrain?: (wx: number, wz: number, dirX: number, dirZ: number, speed: number) => void
   ) => void;
-  /** Queue ONLY dirty sub-rows for partial GPU upload right before renderer.render */
-  flush: () => void;
+  /** Upload ONLY dirty 2D chunk rectangles directly via WebGL2 texSubImage2D (32x fewer GL calls) */
+  flush: (renderer?: THREE.WebGLRenderer) => void;
   /** Stamp an anatomical heel-arch-forefoot sand footprint with asymmetric sheared push-off berm */
   stampFootstep: (
     x: number,
@@ -464,56 +464,53 @@ export function createSandTrackField(): SandTrackField {
             let excessSum = 0;
             let maxExcess = 0;
 
-            // Only transfer out of disturbed mounds or into cavities (prevents eating flat desert forever)
             const canShedFlat = h > NEUTRAL_H;
+            const nxP = (tx + 1) & TRACK_MASK;
+            const nxM = (tx - 1) & TRACK_MASK;
+            const nyP = (ty + 1) & TRACK_MASK;
+            const nyM = (ty - 1) & TRACK_MASK;
+            const rowP = nyP * TRACK_RES;
+            const rowM = nyM * TRACK_RES;
 
             // 8 isotropic neighbors (cardinals weighted 1.0, diagonals weighted 0.707)
-            let nx = wrapIndex(tx + 1);
-            let nH = data[(ty * TRACK_RES + nx) * 4];
+            let nH = data[(row + nxP) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = h - nH - biasX - REPOSE_CARD;
               if (ex > 0) { e0 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            nx = wrapIndex(tx - 1);
-            nH = data[(ty * TRACK_RES + nx) * 4];
+            nH = data[(row + nxM) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = h - nH + biasX - REPOSE_CARD;
               if (ex > 0) { e1 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            let ny = wrapIndex(ty + 1);
-            nH = data[(ny * TRACK_RES + tx) * 4];
+            nH = data[(rowP + tx) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = h - nH - biasZ - REPOSE_CARD;
               if (ex > 0) { e2 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            ny = wrapIndex(ty - 1);
-            nH = data[(ny * TRACK_RES + tx) * 4];
+            nH = data[(rowM + tx) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = h - nH + biasZ - REPOSE_CARD;
               if (ex > 0) { e3 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
 
             // Diagonals
-            const nxP = wrapIndex(tx + 1);
-            const nxM = wrapIndex(tx - 1);
-            const nyP = wrapIndex(ty + 1);
-            const nyM = wrapIndex(ty - 1);
-            nH = data[(nyP * TRACK_RES + nxP) * 4];
+            nH = data[(rowP + nxP) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = (h - nH - (biasX + biasZ) - REPOSE_DIAG) * 0.707;
               if (ex > 0) { e4 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            nH = data[(nyP * TRACK_RES + nxM) * 4];
+            nH = data[(rowP + nxM) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = (h - nH - (-biasX + biasZ) - REPOSE_DIAG) * 0.707;
               if (ex > 0) { e5 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            nH = data[(nyM * TRACK_RES + nxP) * 4];
+            nH = data[(rowM + nxP) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = (h - nH - (biasX - biasZ) - REPOSE_DIAG) * 0.707;
               if (ex > 0) { e6 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
             }
-            nH = data[(nyM * TRACK_RES + nxM) * 4];
+            nH = data[(rowM + nxM) * 4];
             if (canShedFlat || nH < NEUTRAL_H) {
               const ex = (h - nH - (-biasX - biasZ) - REPOSE_DIAG) * 0.707;
               if (ex > 0) { e7 = ex; excessSum += ex; if (ex > maxExcess) maxExcess = ex; }
@@ -684,20 +681,19 @@ export function createSandTrackField(): SandTrackField {
 
             // Cheap deterministic per-texel/per-tick hash for non-uniform organic sand creep
             const hash = ((Math.imul(tx, 374761393) ^ Math.imul(ty, 668265263) ^ Math.imul(erodeTick, 1274126177)) >>> 0);
-            const stepAlongX = (hash & 255) < xProb;
-            const offX = stepAlongX ? sgnX : 0;
-            const offZ = stepAlongX ? 0 : sgnZ;
-            const activeGrain = ((hash >> 8) & 255) < transportChance;
+            if (((hash >> 8) & 255) < transportChance) {
+              const stepAlongX = (hash & 255) < xProb;
+              const offX = stepAlongX ? sgnX : 0;
+              const offZ = stepAlongX ? 0 : sgnZ;
 
-            const p = i * 4;
-            let h = data[p];
-            let g = data[p + 1];
-            let b = data[p + 2];
-            let a = data[p + 3];
+              const p = i * 4;
+              let h = data[p];
+              let g = data[p + 1];
+              let b = data[p + 2];
+              let a = data[p + 3];
 
-            if (activeGrain) {
-              const upTX = wrapIndex(tx - offX);
-              const upTY = wrapIndex(ty - offZ);
+              const upTX = (tx - offX) & TRACK_MASK;
+              const upTY = (ty - offZ) & TRACK_MASK;
               const upIdx = (upTY * TRACK_RES + upTX) * 4;
               const upH = data[upIdx];
               const upG = data[upIdx + 1];
@@ -712,8 +708,8 @@ export function createSandTrackField(): SandTrackField {
 
                 // Slump eroded rim sand into the immediate downwind texel
                 if (actualDrop > 0 && ((hash >> 16) & 1) === 0) {
-                  const dnTX = wrapIndex(tx + offX);
-                  const dnTY = wrapIndex(ty + offZ);
+                  const dnTX = (tx + offX) & TRACK_MASK;
+                  const dnTY = (ty + offZ) & TRACK_MASK;
                   const dnI = dnTY * TRACK_RES + dnTX;
                   const dnP = dnI * 4;
                   const dnH = data[dnP];
@@ -791,7 +787,7 @@ export function createSandTrackField(): SandTrackField {
     }
   }
 
-  function flush(): void {
+  function flush(renderer?: THREE.WebGLRenderer): void {
     if (maskDirty) {
       rebuildMask();
     }
@@ -812,20 +808,68 @@ export function createSandTrackField(): SandTrackField {
       dirtyChunks += chunkDirty[i];
     }
 
-    // Fall back to a single full upload if >25% of chunks are dirty or queued ranges grew large
-    if (
-      dirtyChunks > CHUNK_COUNT >> 2 ||
-      texture.updateRanges.length + dirtyChunks * CHUNK_SIZE > 4096
-    ) {
+    // Fall back to a single full upload if >25% of chunks are dirty
+    if (dirtyChunks > CHUNK_COUNT >> 2) {
       texture.clearUpdateRanges();
       texture.needsUpdate = true;
       anyDirty = false;
       chunkDirty.fill(0);
+      lastMarkedChunk = -1;
       return;
     }
 
-    // Coalesce horizontally adjacent dirty chunks on each chunk-row and queue native
-    // DataTexture row ranges (uploaded via texSubImage2D + UNPACK_ROW_LENGTH in WebGLRenderer).
+    // Fast path: upload each horizontally coalesced dirty chunk strip as a single 2D
+    // WebGL2 texSubImage2D rectangle (32x fewer GL calls, zero updateRange allocs or sorting).
+    const texProps = renderer ? (renderer.properties.get(texture) as { __webglTexture?: WebGLTexture }) : null;
+    const gl = renderer ? (renderer.getContext() as WebGL2RenderingContext) : null;
+    const webglTex = texProps?.__webglTexture;
+
+    if (renderer && gl && webglTex && typeof gl.UNPACK_ROW_LENGTH === 'number') {
+      const state = renderer.state as unknown as {
+        bindTexture?: (webglType: number, webglTexture: WebGLTexture) => void;
+      };
+      if (state.bindTexture) {
+        state.bindTexture(gl.TEXTURE_2D, webglTex);
+      } else {
+        gl.bindTexture(gl.TEXTURE_2D, webglTex);
+      }
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, TRACK_RES);
+
+      for (let cy = 0; cy < TRACK_CHUNK_GRID; cy++) {
+        const rowOffset = cy * TRACK_CHUNK_GRID;
+        let cx = 0;
+        while (cx < TRACK_CHUNK_GRID) {
+          if (!chunkDirty[rowOffset + cx]) {
+            cx++;
+            continue;
+          }
+          const startCX = cx;
+          while (cx < TRACK_CHUNK_GRID && chunkDirty[rowOffset + cx]) {
+            chunkDirty[rowOffset + cx] = 0;
+            cx++;
+          }
+          const px0 = startCX * CHUNK_SIZE;
+          const width = (cx - startCX) * CHUNK_SIZE;
+          const py0 = cy * CHUNK_SIZE;
+          gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, px0);
+          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, py0);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, px0, py0, width, CHUNK_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        }
+      }
+
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      anyDirty = false;
+      lastMarkedChunk = -1;
+      return;
+    }
+
+    // Fallback path before initial GPU texture allocation
     for (let cy = 0; cy < TRACK_CHUNK_GRID; cy++) {
       const rowOffset = cy * TRACK_CHUNK_GRID;
       let cx = 0;

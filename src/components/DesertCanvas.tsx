@@ -8,6 +8,7 @@ import {
 interface DesertCanvasProps {
   drifting: boolean;
   cameraMode: CameraMode;
+  timeOfDay: number;
   resetSignal: number;
   onUserInteract: () => void;
   onFootstep?: (intensity: number) => void;
@@ -17,6 +18,7 @@ interface DesertCanvasProps {
 export function DesertCanvas({
   drifting,
   cameraMode,
+  timeOfDay,
   resetSignal,
   onUserInteract,
   onFootstep,
@@ -26,6 +28,7 @@ export function DesertCanvas({
   const controllerRef = useRef<DesertSceneController | null>(null);
   const driftingRef = useRef(drifting);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
+  const timeOfDayRef = useRef(timeOfDay);
   const onFootstepRef = useRef(onFootstep);
   const onWindChangeRef = useRef(onWindChange);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
@@ -41,6 +44,11 @@ export function DesertCanvas({
     cameraModeRef.current = cameraMode;
     controllerRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  useEffect(() => {
+    timeOfDayRef.current = timeOfDay;
+    controllerRef.current?.setTimeOfDay(timeOfDay);
+  }, [timeOfDay]);
 
   useEffect(() => {
     onFootstepRef.current = onFootstep;
@@ -73,6 +81,7 @@ export function DesertCanvas({
     controllerRef.current = controller;
     controller.setDrifting(driftingRef.current);
     controller.setCameraMode(cameraModeRef.current);
+    controller.setTimeOfDay(timeOfDayRef.current);
     controller.setOnFootstep((intensity) => onFootstepRef.current?.(intensity));
     controller.setOnWindChange((speed, gust) => onWindChangeRef.current?.(speed, gust));
 

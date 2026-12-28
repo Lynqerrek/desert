@@ -6,6 +6,7 @@ import {
   WIND_DIR,
 } from './desertNoise';
 import { type ShadowCapsule } from './createHumanBody';
+import type { TimeOfDayState } from './timeOfDay';
 
 const MAX_CAPSULES = 2;
 const PUFF_COUNT = 80;
@@ -16,20 +17,23 @@ precision highp float;
 
 uniform vec2 uCenterXZ;
 uniform vec2 uSunXZ;
+uniform float uSunY;
 out vec3 vWorldPos;
 
 ${DESERT_NOISE_GLSL}
 
 void main() {
   // Grid X lies along shadow axis (-sunXZ), grid Z lies perpendicular to sun
-  vec2 fwd = normalize(-uSunXZ);
+  float hLen = length(uSunXZ);
+  vec2 fwd = hLen > 0.005 ? -uSunXZ / hLen : vec2(1.0, 0.0);
   vec2 right = vec2(-fwd.y, fwd.x);
-  // Shift patch predominantly downwind of the sun so the entire ~14m dusk shadow fits cleanly
-  float along = position.x * 19.0 + 7.4;
-  float across = position.z * 7.8;
+  // Adapt shadow patch length to solar/lunar elevation: compact at noon, sweeping ~14m at dusk
+  float stretch = clamp(2.1 / max(uSunY, 0.12), 2.4, 17.5);
+  float along = position.x * (stretch + 3.2) + stretch * 0.42;
+  float across = position.z * (4.4 + stretch * 0.22);
   vec2 worldXZ = uCenterXZ + fwd * along + right * across;
 
-  float h = sampleDesertHeight(worldXZ) + 0.052;
+  float h = sampleDesertHeightFull(worldXZ) + 0.052;
   vec3 worldPos = vec3(worldXZ.x, h, worldXZ.y);
   vWorldPos = worldPos;
   gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
@@ -40,11 +44,11 @@ const SHADOW_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform vec3 uSunDir;
+uniform vec3 uShadowTint;
+uniform float uShadowOpacity;
 uniform vec4 uCapA[${MAX_CAPSULES}]; // (ax, ay, az, r)
 uniform vec4 uCapB[${MAX_CAPSULES}]; // (bx, by, bz, 0)
 uniform int uCapCount;
-uniform vec3 uFootL;
-uniform vec3 uFootR;
 
 in vec3 vWorldPos;
 out vec4 fragColor;
@@ -81,34 +85,11 @@ vec2 raySegmentClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
   return vec2(length(pRay - pSeg), t);
 }
 
-// Exact signed distance to a 2D triangle (negative strictly inside, positive outside)
-float sdTriangle2D(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
-  vec2 e0 = p1 - p0;
-  vec2 e1 = p2 - p1;
-  vec2 e2 = p0 - p2;
-  vec2 v0 = p - p0;
-  vec2 v1 = p - p1;
-  vec2 v2 = p - p2;
-  vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / max(dot(e0, e0), 0.000001), 0.0, 1.0);
-  vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / max(dot(e1, e1), 0.000001), 0.0, 1.0);
-  vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / max(dot(e2, e2), 0.000001), 0.0, 1.0);
-  float s = sign(e0.x * e2.y - e0.y * e2.x);
-  if (s == 0.0) s = 1.0;
-  vec2 d = min(
-    min(
-      vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
-      vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))
-    ),
-    vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x))
-  );
-  return -sqrt(d.x) * sign(d.y);
-}
-
 void main() {
   vec3 ro = vWorldPos;
   vec3 rd = uSunDir;
 
-  // 1. Bean torso body capsule shadow
+  // 1. Bean torso body capsule shadow (skip smoothstep/exp outside penumbra radius)
   float shadow = 0.0;
   for (int i = 0; i < ${MAX_CAPSULES}; i++) {
     if (i >= uCapCount) break;
@@ -119,32 +100,17 @@ void main() {
     float dist = res.x;
     float t = res.y;
     float penumbra = 0.024 + t * 0.042;
-    float occ = 1.0 - smoothstep(r * 0.55, r + penumbra, dist);
-    float distFade = exp(-t * 0.075);
-    shadow = max(shadow, occ * distFade);
+    if (dist < r + penumbra) {
+      float occ = 1.0 - smoothstep(r * 0.55, r + penumbra, dist);
+      float distFade = exp(-t * 0.075);
+      shadow = max(shadow, occ * distFade);
+    }
   }
 
-  float aoL = 0.0;
-  vec2 dL = vWorldPos.xz - uFootL.xz;
-  float dL2 = dot(dL, dL);
-  if (dL2 < 0.1156) {
-    aoL = (1.0 - smoothstep(0.08, 0.34, sqrt(dL2))) *
-      (1.0 - smoothstep(0.0, 0.45, max(0.0, uFootL.y - vWorldPos.y)));
-  }
-  float aoR = 0.0;
-  vec2 dR = vWorldPos.xz - uFootR.xz;
-  float dR2 = dot(dR, dR);
-  if (dR2 < 0.1156) {
-    aoR = (1.0 - smoothstep(0.08, 0.34, sqrt(dR2))) *
-      (1.0 - smoothstep(0.0, 0.45, max(0.0, uFootR.y - vWorldPos.y)));
-  }
-  float contactAO = max(aoL, aoR) * 0.62;
-
-  float alpha = max(shadow * 0.56, contactAO);
+  float alpha = shadow * uShadowOpacity;
   if (alpha < 0.01) discard;
 
-  vec3 shadowTint = vec3(0.045, 0.032, 0.068);
-  fragColor = vec4(shadowTint, alpha);
+  fragColor = vec4(uShadowTint, alpha);
 }
 `;
 
@@ -184,6 +150,7 @@ export interface DesertCharacterEffects {
   ) => void;
   spawnSlidingGrain: (x: number, z: number, dirX: number, dirZ: number, speed: number) => void;
   updateParticles: (dt: number, windDirX?: number, windDirZ?: number, windSpeed?: number) => void;
+  setTimeLighting: (state: TimeOfDayState) => void;
   setVisible: (visible: boolean) => void;
   dispose: () => void;
 }
@@ -216,12 +183,13 @@ export function createDesertCharacterEffects(
     uniforms: {
       uCenterXZ: { value: new THREE.Vector2(0, 0) },
       uSunXZ: { value: new THREE.Vector2(_sunVec.x, _sunVec.z) },
+      uSunY: { value: _sunVec.y },
       uSunDir: { value: _sunVec.clone() },
+      uShadowTint: { value: new THREE.Color(0.045, 0.032, 0.068) },
+      uShadowOpacity: { value: 0.56 },
       uCapA: { value: capAUniform },
       uCapB: { value: capBUniform },
       uCapCount: { value: 0 },
-      uFootL: { value: new THREE.Vector3() },
-      uFootR: { value: new THREE.Vector3() },
     },
     transparent: true,
     depthWrite: false,
@@ -301,8 +269,8 @@ export function createDesertCharacterEffects(
     playerZ: number,
     capsules: ShadowCapsule[],
     capsuleCount: number,
-    footL: THREE.Vector3,
-    footR: THREE.Vector3
+    _footL: THREE.Vector3,
+    _footR: THREE.Vector3
   ): void {
     shadowMat.uniforms.uCenterXZ.value.set(playerX, playerZ);
     const nCaps = Math.min(capsuleCount, MAX_CAPSULES);
@@ -312,9 +280,6 @@ export function createDesertCharacterEffects(
       capAUniform[i].set(c.ax, c.ay, c.az, c.r);
       capBUniform[i].set(c.bx, c.by, c.bz, 0);
     }
-
-    shadowMat.uniforms.uFootL.value.copy(footL);
-    shadowMat.uniforms.uFootR.value.copy(footR);
   }
 
   function spawnGrain(x: number, groundY: number, z: number, vx: number, vy: number, vz: number, life: number): void {
@@ -540,6 +505,15 @@ export function createDesertCharacterEffects(
     spawnSandBurst,
     spawnSlidingGrain,
     updateParticles,
+    setTimeLighting: (state: TimeOfDayState) => {
+      shadowMat.uniforms.uSunXZ.value.set(state.lightDir.x, state.lightDir.z);
+      shadowMat.uniforms.uSunY.value = state.lightDir.y;
+      shadowMat.uniforms.uSunDir.value.copy(state.lightDir);
+      shadowMat.uniforms.uShadowTint.value.copy(state.shadowTint);
+      shadowMat.uniforms.uShadowOpacity.value = state.shadowOpacity;
+      puffMat.color.copy(state.puffCol);
+      grainMat.color.copy(state.effectGrainCol);
+    },
     setVisible: (visible: boolean) => {
       group.visible = visible;
     },

@@ -31,52 +31,156 @@ function clampByte(v: number): number {
   return v <= 0 ? 0 : v >= 255 ? 255 : (v + 0.5) | 0;
 }
 
-function periodicNoise(u: number, v: number, period: number, seed: number): number {
-  const px = u * period;
-  const py = v * period;
-  const ix = Math.floor(px);
+interface OctavePlan {
+  period: number;
+  weight: number;
+  vOff: number;
+  isPow2: boolean;
+  mask: number;
+  lattice: Float32Array;
+  x0: Int32Array;
+  x1: Int32Array;
+  ux: Float32Array;
+}
+
+function createOctavePlan(
+  period: number,
+  seed: number,
+  weight: number,
+  uOff: number,
+  vOff: number
+): OctavePlan {
+  const isPow2 = (period & (period - 1)) === 0;
+  const mask = period - 1;
+  const lattice = new Float32Array(period * period);
+  for (let iy = 0; iy < period; iy++) {
+    const row = iy * period;
+    for (let ix = 0; ix < period; ix++) {
+      lattice[row + ix] = iHash(ix, iy, seed);
+    }
+  }
+
+  const x0Arr = new Int32Array(SIZE);
+  const x1Arr = new Int32Array(SIZE);
+  const uxArr = new Float32Array(SIZE);
+  for (let x = 0; x < SIZE; x++) {
+    const px = (x * INV_SIZE + uOff) * period;
+    const ix = Math.floor(px);
+    const fx = px - ix;
+    uxArr[x] = fx * fx * (3.0 - 2.0 * fx);
+    if (isPow2) {
+      const c0 = ix & mask;
+      x0Arr[x] = c0;
+      x1Arr[x] = (c0 + 1) & mask;
+    } else {
+      const c0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
+      x0Arr[x] = c0;
+      x1Arr[x] = c0 + 1 === period ? 0 : c0 + 1;
+    }
+  }
+
+  return { period, weight, vOff, isPow2, mask, lattice, x0: x0Arr, x1: x1Arr, ux: uxArr };
+}
+
+function createFbmPlan(
+  basePeriod: number,
+  octaves: number,
+  seed: number,
+  uOff = 0,
+  vOff = 0
+): OctavePlan[] {
+  const plans: OctavePlan[] = [];
+  let amp = 0.5;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    norm += amp;
+    amp *= 0.5;
+  }
+  const invNorm = 1 / norm;
+  amp = 0.5;
+  let period = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    plans.push(createOctavePlan(period, seed + o * 31, amp * invNorm, uOff, vOff));
+    amp *= 0.5;
+    period *= 2;
+  }
+  return plans;
+}
+
+function evalOctaveRow(out: Float32Array, plan: OctavePlan, v: number, overwrite: boolean): void {
+  const period = plan.period;
+  const py = (v + plan.vOff) * period;
   const iy = Math.floor(py);
-  const fx = px - ix;
   const fy = py - iy;
-  const ux = fx * fx * (3.0 - 2.0 * fx);
   const uy = fy * fy * (3.0 - 2.0 * fy);
 
-  let x0: number, x1: number, y0: number, y1: number;
-  if ((period & (period - 1)) === 0) {
-    const m = period - 1;
-    x0 = ix & m;
-    x1 = (x0 + 1) & m;
-    y0 = iy & m;
-    y1 = (y0 + 1) & m;
+  let y0: number;
+  let y1: number;
+  if (plan.isPow2) {
+    y0 = iy & plan.mask;
+    y1 = (y0 + 1) & plan.mask;
   } else {
-    x0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
-    x1 = x0 + 1 === period ? 0 : x0 + 1;
     y0 = iy >= 0 ? (iy < period ? iy : iy % period) : ((iy % period) + period) % period;
     y1 = y0 + 1 === period ? 0 : y0 + 1;
   }
 
-  const a = iHash(x0, y0, seed);
-  const b = iHash(x1, y0, seed);
-  const c = iHash(x0, y1, seed);
-  const d = iHash(x1, y1, seed);
+  const lat = plan.lattice;
+  const row0 = y0 * period;
+  const row1 = y1 * period;
+  const x0Arr = plan.x0;
+  const x1Arr = plan.x1;
+  const uxArr = plan.ux;
+  const weight = plan.weight;
 
-  const ab = a + (b - a) * ux;
-  const cd = c + (d - c) * ux;
-  return ab + (cd - ab) * uy;
+  if (overwrite) {
+    if (weight === 1) {
+      for (let x = 0; x < SIZE; x++) {
+        const c0 = x0Arr[x];
+        const c1 = x1Arr[x];
+        const ux = uxArr[x];
+        const a = lat[row0 + c0];
+        const b = lat[row0 + c1];
+        const c = lat[row1 + c0];
+        const d = lat[row1 + c1];
+        const ab = a + (b - a) * ux;
+        const cd = c + (d - c) * ux;
+        out[x] = ab + (cd - ab) * uy;
+      }
+    } else {
+      for (let x = 0; x < SIZE; x++) {
+        const c0 = x0Arr[x];
+        const c1 = x1Arr[x];
+        const ux = uxArr[x];
+        const a = lat[row0 + c0];
+        const b = lat[row0 + c1];
+        const c = lat[row1 + c0];
+        const d = lat[row1 + c1];
+        const ab = a + (b - a) * ux;
+        const cd = c + (d - c) * ux;
+        out[x] = (ab + (cd - ab) * uy) * weight;
+      }
+    }
+  } else {
+    for (let x = 0; x < SIZE; x++) {
+      const c0 = x0Arr[x];
+      const c1 = x1Arr[x];
+      const ux = uxArr[x];
+      const a = lat[row0 + c0];
+      const b = lat[row0 + c1];
+      const c = lat[row1 + c0];
+      const d = lat[row1 + c1];
+      const ab = a + (b - a) * ux;
+      const cd = c + (d - c) * ux;
+      out[x] += (ab + (cd - ab) * uy) * weight;
+    }
+  }
 }
 
-function periodicFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
-  let sum = 0;
-  let amp = 0.5;
-  let norm = 0;
-  let period = basePeriod;
-  for (let o = 0; o < octaves; o++) {
-    sum += periodicNoise(u, v, period, seed + o * 31) * amp;
-    norm += amp;
-    amp *= 0.5;
-    period *= 2;
+function evalFbmRow(out: Float32Array, plans: OctavePlan[], v: number): void {
+  evalOctaveRow(out, plans[0], v, true);
+  for (let o = 1; o < plans.length; o++) {
+    evalOctaveRow(out, plans[o], v, false);
   }
-  return sum / norm;
 }
 
 function packNormalHeightTexture(
@@ -125,19 +229,38 @@ function buildPrimaryRippleTexture(): THREE.DataTexture {
   const heights = new Float32Array(SIZE * SIZE);
   const crestMask = new Float32Array(SIZE * SIZE);
 
+  const warpAPlan = createFbmPlan(3, 3, 17);
+  const warpBPlan = createFbmPlan(6, 3, 53, 0.37, 0.19);
+  const warpCPlan = createOctavePlan(12, 91, 1, 0, 0);
+  const bifurcPlan = createFbmPlan(4, 2, 137, 0.11, 0.63);
+  const grainPlan = createOctavePlan(128, 211, 1, 0, 0);
+
+  const warpARow = new Float32Array(SIZE);
+  const warpBRow = new Float32Array(SIZE);
+  const warpCRow = new Float32Array(SIZE);
+  const bifurcRow = new Float32Array(SIZE);
+  const grainRow = new Float32Array(SIZE);
+
   const freqMain = 18;
 
   for (let y = 0; y < SIZE; y++) {
     const v = y * INV_SIZE;
     const row = y * SIZE;
+    evalFbmRow(warpARow, warpAPlan, v);
+    evalFbmRow(warpBRow, warpBPlan, v);
+    evalOctaveRow(warpCRow, warpCPlan, v, true);
+    evalFbmRow(bifurcRow, bifurcPlan, v);
+    evalOctaveRow(grainRow, grainPlan, v, true);
+
+    const v2 = v * 2.0;
     for (let x = 0; x < SIZE; x++) {
       const u = x * INV_SIZE;
 
-      const warpA = periodicFbm(u, v, 3, 3, 17) - 0.5;
-      const warpB = periodicFbm(u + 0.37, v + 0.19, 6, 3, 53) - 0.5;
-      const warpC = periodicNoise(u, v, 12, 91) - 0.5;
+      const warpA = warpARow[x] - 0.5;
+      const warpB = warpBRow[x] - 0.5;
+      const warpC = warpCRow[x] - 0.5;
 
-      const basePhase = (u * freqMain + v * 2.0 + warpA * 4.4 + warpB * 1.45 + warpC * 0.28) * TWO_PI;
+      const basePhase = (u * freqMain + v2 + warpA * 4.4 + warpB * 1.45 + warpC * 0.28) * TWO_PI;
 
       const s1 = Math.sin(basePhase);
       const s2 = Math.sin(basePhase - 0.52 * s1 - 0.16 * Math.sin(basePhase * 2.0));
@@ -145,11 +268,11 @@ function buildPrimaryRippleTexture(): THREE.DataTexture {
       const crest = Math.pow(Math.max(0, 0.5 + 0.5 * s2), 0.78);
       const sharpEdge = 1.0 - Math.abs(Math.sin((basePhase - 0.42 * s1) * 0.5));
 
-      const bifurc = periodicFbm(u + 0.11, v + 0.63, 4, 2, 137);
-      const microRipplePhase = (u * 38.0 - v * 2.0 + warpA * 3.1 + warpB * 1.2) * TWO_PI;
+      const bifurc = bifurcRow[x];
+      const microRipplePhase = (u * 38.0 - v2 + warpA * 3.1 + warpB * 1.2) * TWO_PI;
       const microRipple = Math.sin(microRipplePhase) * 0.045 * (1.0 - crest);
 
-      const grain = (periodicNoise(u, v, 128, 211) - 0.5) * 0.06 +
+      const grain = (grainRow[x] - 0.5) * 0.06 +
         (iHash(x, y, 307) - 0.5) * 0.035;
 
       const h = (crest * 0.66 + sharpEdge * 0.24) * (0.72 + 0.42 * bifurc) + microRipple + grain;
@@ -165,27 +288,44 @@ function buildSecondaryRippleTexture(): THREE.DataTexture {
   const heights = new Float32Array(SIZE * SIZE);
   const mineralStreak = new Float32Array(SIZE * SIZE);
 
+  const warpLowPlan = createFbmPlan(2, 3, 401);
+  const warpMidPlan = createFbmPlan(5, 3, 449, 0.41, 0.29);
+  const broadReliefPlan = createFbmPlan(4, 4, 523);
+  const streakNoisePlan = createFbmPlan(8, 3, 613);
+
+  const warpLowRow = new Float32Array(SIZE);
+  const warpMidRow = new Float32Array(SIZE);
+  const broadReliefRow = new Float32Array(SIZE);
+  const streakNoiseRow = new Float32Array(SIZE);
+
   for (let y = 0; y < SIZE; y++) {
     const v = y * INV_SIZE;
     const row = y * SIZE;
+    evalFbmRow(warpLowRow, warpLowPlan, v);
+    evalFbmRow(warpMidRow, warpMidPlan, v);
+    evalFbmRow(broadReliefRow, broadReliefPlan, v);
+    evalFbmRow(streakNoiseRow, streakNoisePlan, v);
+
+    const v3 = v * 3.0;
+    const v5 = v * 5.0;
     for (let x = 0; x < SIZE; x++) {
       const u = x * INV_SIZE;
 
-      const warpLow = periodicFbm(u, v, 2, 3, 401) - 0.5;
-      const warpMid = periodicFbm(u + 0.41, v + 0.29, 5, 3, 449) - 0.5;
+      const warpLow = warpLowRow[x] - 0.5;
+      const warpMid = warpMidRow[x] - 0.5;
 
-      const phase = (u * 9.0 - v * 3.0 + warpLow * 3.6 + warpMid * 1.25) * TWO_PI;
+      const phase = (u * 9.0 - v3 + warpLow * 3.6 + warpMid * 1.25) * TWO_PI;
       const wave = Math.sin(phase);
       const asym = Math.sin(phase - 0.46 * wave);
 
-      const crossPhase = (u * 26.0 + v * 5.0 + warpMid * 2.4) * TWO_PI;
+      const crossPhase = (u * 26.0 + v5 + warpMid * 2.4) * TWO_PI;
       const cross = Math.sin(crossPhase) * 0.14;
 
-      const broadRelief = periodicFbm(u, v, 4, 4, 523) * 0.35;
+      const broadRelief = broadReliefRow[x] * 0.35;
       const h = (0.5 + 0.5 * asym) * 0.62 + broadRelief + cross;
 
       const troughSort = Math.pow(Math.max(0, 1.0 - (0.5 + 0.5 * asym)), 2.2);
-      const streakNoise = periodicFbm(u, v, 8, 3, 613);
+      const streakNoise = streakNoiseRow[x];
       heights[row + x] = h;
       mineralStreak[row + x] = Math.max(0, Math.min(1, troughSort * (0.45 + 0.7 * streakNoise)));
     }
@@ -198,22 +338,28 @@ function buildGrainDetailTexture(): THREE.DataTexture {
   const heights = new Float32Array(SIZE * SIZE);
   const sparkle = new Float32Array(SIZE * SIZE);
 
+  const clumpPlan = createOctavePlan(48, 709, 0.32, 0, 0);
+  const medPlan = createOctavePlan(128, 761, 0.36 * 0.8, 0, 0);
+  const finePlan = createOctavePlan(256, 823, 0.32 * 0.7, 0, 0);
+  const clusterPlan = createOctavePlan(64, 997, 1, 0, 0);
+
+  const heightNoiseRow = new Float32Array(SIZE);
+  const clusterRow = new Float32Array(SIZE);
+
   for (let y = 0; y < SIZE; y++) {
     const v = y * INV_SIZE;
     const row = y * SIZE;
+    evalOctaveRow(heightNoiseRow, clumpPlan, v, true);
+    evalOctaveRow(heightNoiseRow, medPlan, v, false);
+    evalOctaveRow(heightNoiseRow, finePlan, v, false);
+    evalOctaveRow(clusterRow, clusterPlan, v, true);
+
     for (let x = 0; x < SIZE; x++) {
-      const u = x * INV_SIZE;
-
-      const clump = periodicNoise(u, v, 48, 709) * 0.32;
-      const medGrain = periodicNoise(u, v, 128, 761) * 0.36;
-      const fineGrain = periodicNoise(u, v, 256, 823) * 0.32;
       const pxGrain = iHash(x, y, 887);
-
-      heights[row + x] = clump + medGrain * 0.8 + fineGrain * 0.7 + pxGrain * 0.35;
+      heights[row + x] = heightNoiseRow[x] + pxGrain * 0.35;
 
       const rawFacet = iHash(x, y, 971);
-      const clusterMod = periodicNoise(u, v, 64, 997);
-      sparkle[row + x] = Math.pow(rawFacet, 1.8) * (0.4 + 0.6 * clusterMod);
+      sparkle[row + x] = Math.pow(rawFacet, 1.8) * (0.4 + 0.6 * clusterRow[x]);
     }
   }
 
@@ -223,16 +369,26 @@ function buildGrainDetailTexture(): THREE.DataTexture {
 function buildSandColorTexture(): THREE.DataTexture {
   const data = new Uint8Array(SIZE * SIZE * 4);
 
+  const patchPlan = createFbmPlan(4, 4, 1103);
+  const finePlan = createOctavePlan(96, 1187, 1, 0, 0);
+  const hueShiftPlan = createFbmPlan(6, 3, 1307, 0.23, 0.71);
+
+  const patchRow = new Float32Array(SIZE);
+  const fineRow = new Float32Array(SIZE);
+  const hueShiftRow = new Float32Array(SIZE);
+
   for (let y = 0; y < SIZE; y++) {
     const v = y * INV_SIZE;
     const row = y * SIZE;
-    for (let x = 0; x < SIZE; x++) {
-      const u = x * INV_SIZE;
+    evalFbmRow(patchRow, patchPlan, v);
+    evalOctaveRow(fineRow, finePlan, v, true);
+    evalFbmRow(hueShiftRow, hueShiftPlan, v);
 
-      const patch = periodicFbm(u, v, 4, 4, 1103);
-      const fine = periodicNoise(u, v, 96, 1187);
+    for (let x = 0; x < SIZE; x++) {
+      const patch = patchRow[x];
+      const fine = fineRow[x];
       const speckle = iHash(x, y, 1249);
-      const hueShift = periodicFbm(u + 0.23, v + 0.71, 6, 3, 1307);
+      const hueShift = hueShiftRow[x];
 
       let r = 0.88 + (patch - 0.5) * 0.14 + (fine - 0.5) * 0.08 + (hueShift - 0.5) * 0.09;
       let g = 0.85 + (patch - 0.5) * 0.13 + (fine - 0.5) * 0.08;

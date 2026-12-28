@@ -24,49 +24,117 @@ function hash2i(x: number, y: number, seed: number): number {
   return (h >>> 0) / 4294967295;
 }
 
-function periodicNoise(u: number, v: number, period: number, seed: number): number {
-  const px = u * period;
+interface OctavePlan {
+  period: number;
+  weight: number;
+  isPow2: boolean;
+  mask: number;
+  lattice: Float32Array;
+  x0: Int32Array;
+  x1: Int32Array;
+  ux: Float32Array;
+}
+
+function createOctavePlan(size: number, period: number, seed: number, weight: number): OctavePlan {
+  const isPow2 = (period & (period - 1)) === 0;
+  const mask = period - 1;
+  const lattice = new Float32Array(period * period);
+  for (let iy = 0; iy < period; iy++) {
+    const row = iy * period;
+    for (let ix = 0; ix < period; ix++) {
+      lattice[row + ix] = hash2i(ix, iy, seed);
+    }
+  }
+
+  const x0Arr = new Int32Array(size);
+  const x1Arr = new Int32Array(size);
+  const uxArr = new Float32Array(size);
+  for (let x = 0; x < size; x++) {
+    const px = (x / size) * period;
+    const ix = Math.floor(px);
+    const fx = px - ix;
+    uxArr[x] = fx * fx * (3 - 2 * fx);
+    if (isPow2) {
+      const c0 = ix & mask;
+      x0Arr[x] = c0;
+      x1Arr[x] = (c0 + 1) & mask;
+    } else {
+      const c0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
+      x0Arr[x] = c0;
+      x1Arr[x] = c0 + 1 === period ? 0 : c0 + 1;
+    }
+  }
+
+  return { period, weight, isPow2, mask, lattice, x0: x0Arr, x1: x1Arr, ux: uxArr };
+}
+
+function createFbmPlan(size: number, basePeriod: number, octaves: number, seed: number): OctavePlan[] {
+  const plans: OctavePlan[] = [];
+  let amp = 0.5;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    norm += amp;
+    amp *= 0.5;
+  }
+  const invNorm = 1 / norm;
+  amp = 0.5;
+  let p = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    plans.push(createOctavePlan(size, p, seed + o * 53, amp * invNorm));
+    amp *= 0.5;
+    p *= 2;
+  }
+  return plans;
+}
+
+function evalOctaveRow(out: Float32Array, plan: OctavePlan, v: number, overwrite: boolean): void {
+  const period = plan.period;
   const py = v * period;
-  const ix = Math.floor(px);
   const iy = Math.floor(py);
-  const fx = px - ix;
   const fy = py - iy;
-  const ux = fx * fx * (3 - 2 * fx);
   const uy = fy * fy * (3 - 2 * fy);
 
-  let x0: number, x1: number, y0: number, y1: number;
-  if ((period & (period - 1)) === 0) {
-    const m = period - 1;
-    x0 = ix & m;
-    x1 = (x0 + 1) & m;
-    y0 = iy & m;
-    y1 = (y0 + 1) & m;
+  let y0: number;
+  let y1: number;
+  if (plan.isPow2) {
+    y0 = iy & plan.mask;
+    y1 = (y0 + 1) & plan.mask;
   } else {
-    x0 = ix >= 0 ? (ix < period ? ix : ix % period) : ((ix % period) + period) % period;
-    x1 = x0 + 1 === period ? 0 : x0 + 1;
     y0 = iy >= 0 ? (iy < period ? iy : iy % period) : ((iy % period) + period) % period;
     y1 = y0 + 1 === period ? 0 : y0 + 1;
   }
 
-  const a = hash2i(x0, y0, seed);
-  const b = hash2i(x1, y0, seed);
-  const c = hash2i(x0, y1, seed);
-  const d = hash2i(x1, y1, seed);
-  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  const lat = plan.lattice;
+  const row0 = y0 * period;
+  const row1 = y1 * period;
+  const x0Arr = plan.x0;
+  const x1Arr = plan.x1;
+  const uxArr = plan.ux;
+  const weight = plan.weight;
+  const size = out.length;
+
+  for (let x = 0; x < size; x++) {
+    const c0 = x0Arr[x];
+    const c1 = x1Arr[x];
+    const ux = uxArr[x];
+    const a = lat[row0 + c0];
+    const b = lat[row0 + c1];
+    const c = lat[row1 + c0];
+    const d = lat[row1 + c1];
+    const val = (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * weight;
+    if (overwrite) {
+      out[x] = val;
+    } else {
+      out[x] += val;
+    }
+  }
 }
 
-function periodicFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
-  let sum = 0;
-  let amp = 0.5;
-  let norm = 0;
-  let p = basePeriod;
-  for (let o = 0; o < octaves; o++) {
-    sum += periodicNoise(u, v, p, seed + o * 53) * amp;
-    norm += amp;
-    amp *= 0.5;
-    p *= 2;
+function evalFbmRow(out: Float32Array, plans: OctavePlan[], v: number): void {
+  evalOctaveRow(out, plans[0], v, true);
+  for (let o = 1; o < plans.length; o++) {
+    evalOctaveRow(out, plans[o], v, false);
   }
-  return sum / norm;
 }
 
 function configureTexture(
@@ -133,15 +201,18 @@ function buildBeanMaps(aniso: number) {
   const rImg = rCtx.createImageData(size, size);
 
   const heights = new Float32Array(size * size);
+  const cloudPlan = createFbmPlan(size, 4, 4, 29);
+  const cloudRow = new Float32Array(size);
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
+    evalFbmRow(cloudRow, cloudPlan, v);
+    const row = y * size;
     for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const i = y * size + x;
+      const i = row + x;
       const px = i * 4;
 
-      const cloud = periodicFbm(u, v, 4, 4, 29) - 0.5;
+      const cloud = cloudRow[x] - 0.5;
       const speck = hash2i(x, y, 73);
       const grain = (speck - 0.5) * 0.08;
       heights[i] = 0.5 + cloud * 0.09 + grain;
@@ -190,24 +261,45 @@ function buildCapeMaps(aniso: number) {
   const rImg = rCtx.createImageData(size, size);
 
   const heights = new Float32Array(size * size);
+  const slubPlan = createOctavePlan(size, 48, 307, 1);
+  const wearPlan = createFbmPlan(size, 4, 4, 151);
+  const slubRow = new Float32Array(size);
+  const wearRow = new Float32Array(size);
+
+  const warpLut = [
+    0.35 + Math.sin(0) * 0.45,
+    0.35 + Math.sin(0.25 * Math.PI) * 0.45,
+    0.35 + Math.sin(0.5 * Math.PI) * 0.45,
+    0.35 + Math.sin(0.75 * Math.PI) * 0.45,
+  ];
+  const weftLut = [
+    0.3 + Math.sin(0) * 0.4,
+    0.3 + Math.sin(0.25 * Math.PI) * 0.4,
+    0.3 + Math.sin(0.5 * Math.PI) * 0.4,
+    0.3 + Math.sin(0.75 * Math.PI) * 0.4,
+  ];
 
   for (let y = 0; y < size; y++) {
     const v = y / size; // v=0 top collar, v=1 bottom hem
+    evalOctaveRow(slubRow, slubPlan, v, true);
+    evalFbmRow(wearRow, wearPlan, v);
+    const row = y * size;
+    const yCell = y >> 2;
+    const weftH = weftLut[y & 3];
+    const bottomHem = v > 0.955;
+    const dustBase = Math.pow(Math.max(0, (v - 0.48) / 0.52), 1.9);
+
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const i = y * size + x;
+      const i = row + x;
       const px = i * 4;
 
       // Authentic fine plain/twill woven warp & weft threads
-      const warpX = (x % 4) / 4;
-      const weftY = (y % 4) / 4;
-      const over = ((Math.floor(x / 4) + Math.floor(y / 4)) & 1) === 0;
-      const threadH = over
-        ? 0.35 + Math.sin(warpX * Math.PI) * 0.45
-        : 0.3 + Math.sin(weftY * Math.PI) * 0.4;
+      const over = (((x >> 2) + yCell) & 1) === 0;
+      const threadH = over ? warpLut[x & 3] : weftH;
 
-      const slub = (periodicNoise(u, v, 48, 307) - 0.5) * 0.16;
-      const macroWear = periodicFbm(u, v, 4, 4, 151);
+      const slub = (slubRow[x] - 0.5) * 0.16;
+      const macroWear = wearRow[x];
       const fiberJitter = (hash2i(x, y, 421) - 0.5) * 0.08;
 
       const h = Math.max(0, Math.min(1, threadH + slub * 0.5 + (macroWear - 0.5) * 0.16 + fiberJitter));
@@ -220,19 +312,20 @@ function buildCapeMaps(aniso: number) {
       let b = 36 * dye;
 
       // Subtle darker woven border stitching right along side hems and bottom hem
-      const edgeU = Math.min(u, 1 - u);
-      const edgeHem = edgeU < 0.025 || v > 0.955;
-      if (edgeHem) {
+      const edgeU = u < 0.5 ? u : 1 - u;
+      if (bottomHem || edgeU < 0.025) {
         r *= 0.68;
         g *= 0.62;
         b *= 0.65;
       }
 
       // Subtle wind-blown desert dust patina near lower cape hem
-      const dustMask = Math.pow(Math.max(0, (v - 0.48) / 0.52), 1.9) * (0.14 + macroWear * 0.18);
-      r = r * (1 - dustMask) + 178 * dustMask;
-      g = g * (1 - dustMask) + 128 * dustMask;
-      b = b * (1 - dustMask) + 98 * dustMask;
+      if (dustBase > 0) {
+        const dustMask = dustBase * (0.14 + macroWear * 0.18);
+        r = r * (1 - dustMask) + 178 * dustMask;
+        g = g * (1 - dustMask) + 128 * dustMask;
+        b = b * (1 - dustMask) + 98 * dustMask;
+      }
 
       img.data[px] = Math.max(0, Math.min(255, Math.round(r)));
       img.data[px + 1] = Math.max(0, Math.min(255, Math.round(g)));

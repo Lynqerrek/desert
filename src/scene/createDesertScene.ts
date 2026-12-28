@@ -7,6 +7,11 @@ import { createHumanBody, type ShadowCapsule } from './createHumanBody';
 import { createDesertCharacterEffects } from './desertEffects';
 import { createDesertWind } from './desertWind';
 import {
+  createTimeOfDayState,
+  DEFAULT_TIME_HOUR,
+  evaluateTimeOfDay,
+} from './timeOfDay';
+import {
   createSandTrackField,
   TRACK_RELIEF_METERS,
   TRACK_RES,
@@ -27,13 +32,14 @@ import {
   WIND_DRIFT_VERTEX_SHADER,
 } from './desertShaders';
 
-export type CameraMode = 'third-person' | 'aerial';
+export type CameraMode = 'third-person' | 'first-person' | 'aerial';
 
 export interface DesertSceneController {
   setDrifting: (drifting: boolean) => void;
   setCameraMode: (mode: CameraMode) => void;
   setOnFootstep: (cb: ((intensity: number) => void) | null) => void;
   setOnWindChange: (cb: ((speed: number, gust: number) => void) | null) => void;
+  setTimeOfDay: (hour: number) => void;
   resetView: () => void;
   dispose: () => void;
 }
@@ -260,6 +266,7 @@ export function createDesertScene(
       setCameraMode: () => {},
       setOnFootstep: () => {},
       setOnWindChange: () => {},
+      setTimeOfDay: () => {},
       resetView: () => {},
       dispose: () => {},
     };
@@ -281,7 +288,9 @@ export function createDesertScene(
 
   // Subtle environment reflections for forged brass clasps, pewter canteen, cornea eyes, and leather
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  const roomEnv = new RoomEnvironment();
+  const envTex = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+  roomEnv.dispose();
   scene.environment = envTex;
   scene.environmentIntensity = 0.24;
   pmremGenerator.dispose();
@@ -311,15 +320,138 @@ export function createDesertScene(
   const sandTracks = createSandTrackField();
   const wind = createDesertWind();
 
-  // 1. Procedural Dusk Atmospheric Sky Dome
+  const tod = createTimeOfDayState();
+  let targetTimeHour = DEFAULT_TIME_HOUR;
+  let currentTimeHour = DEFAULT_TIME_HOUR;
+
+  // Shared uniform objects avoid redundant per-frame updates across sky, clipmaps, and particle layers
+  const sharedSunUniform = { value: tod.sunDir.clone() };
+  const sharedMoonUniform = { value: tod.moonDir.clone() };
+  const sharedLightUniform = { value: tod.lightDir.clone() };
+  const sharedNightUniform = { value: tod.nightAmount };
+  const sharedMoonAmountUniform = { value: tod.moonAmount };
+  const sharedExposureUniform = { value: tod.exposure };
+  const sharedSkyUniforms = {
+    uZenithCol: { value: tod.zenithCol.clone() },
+    uUpperSkyCol: { value: tod.upperSkyCol.clone() },
+    uMidSkyCol: { value: tod.midSkyCol.clone() },
+    uWarmHorizonCol: { value: tod.warmHorizonCol.clone() },
+    uAntiHorizonCol: { value: tod.antiHorizonCol.clone() },
+    uVenusCol: { value: tod.venusCol.clone() },
+    uSolarHorizonCol: { value: tod.solarHorizonCol.clone() },
+    uEarthShadowCol: { value: tod.earthShadowCol.clone() },
+    uMieWideCol: { value: tod.mieWideCol.clone() },
+    uMieTightCol: { value: tod.mieTightCol.clone() },
+    uApronAntiCol: { value: tod.apronAntiCol.clone() },
+    uApronSunCol: { value: tod.apronSunCol.clone() },
+    uSunDiscLowCol: { value: tod.sunDiscLowCol.clone() },
+    uSunDiscHighCol: { value: tod.sunDiscHighCol.clone() },
+    uCoronaCol: { value: tod.coronaCol.clone() },
+  };
+  const sharedCloudUniforms = {
+    uCloudCoolCol: { value: tod.cloudCoolCol.clone() },
+    uCloudWarmCol: { value: tod.cloudWarmCol.clone() },
+    uCloudEdgeCol: { value: tod.cloudEdgeCol.clone() },
+    uCloudOpacity: { value: tod.cloudOpacity },
+  };
+  const sharedTerrainLightUniforms = {
+    uDirectLightCol: { value: tod.directLightCol.clone() },
+    uSkyFillZenith: { value: tod.skyFillZenith.clone() },
+    uSkyFillHorizon: { value: tod.skyFillHorizon.clone() },
+    uSandBounceCol: { value: tod.sandBounceCol.clone() },
+    uRimScatterCol: { value: tod.rimScatterCol.clone() },
+    uGlintCol: { value: tod.glintCol.clone() },
+    uFogGlazeCol: { value: tod.fogGlazeCol.clone() },
+    uFogDensityScale: { value: tod.fogDensityScale },
+  };
+  const sharedParticleColorUniforms = {
+    uCoolDustCol: { value: tod.coolDustCol.clone() },
+    uWarmDustCol: { value: tod.warmDustCol.clone() },
+    uShadowGrainCol: { value: tod.shadowGrainCol.clone() },
+    uLitGrainCol: { value: tod.litGrainCol.clone() },
+    uGrainGlintCol: { value: tod.grainGlintCol.clone() },
+    uCoolMoteCol: { value: tod.coolMoteCol.clone() },
+    uWarmMoteCol: { value: tod.warmMoteCol.clone() },
+    uShadowSlideCol: { value: tod.shadowSlideCol.clone() },
+    uWarmSlideCol: { value: tod.warmSlideCol.clone() },
+    uSlideGlintCol: { value: tod.slideGlintCol.clone() },
+  };
+
+  const sharedTimeUniform = { value: 0 };
+  const sharedCamXZUniform = { value: new THREE.Vector2(0, 0) };
+  const sharedCamUVUniform = { value: new THREE.Vector2(0, 0) };
+  const sharedWindDirUniform = { value: new THREE.Vector2(wind.dirX, wind.dirZ) };
+  const sharedWindOffsetUniform = { value: new THREE.Vector2(0, 0) };
+  const sharedWindSpeedUniform = { value: wind.speed };
+  const sharedWindGustUniform = { value: wind.gust };
+
+  // Per-visit randomized celestial & weather state (re-rolled freshly on load and Reset)
+  const sharedSkySeedUniform = { value: new THREE.Vector3() };
+  const sharedSkySeed2Uniform = { value: new THREE.Vector4() };
+  const sharedCloudSeedUniform = { value: new THREE.Vector2() };
+  const sharedCloudBiasUniform = { value: 0 };
+  const sharedSkyMoodUniform = { value: new THREE.Vector4() };
+  let cloudBaseBias = 0;
+  let cloudBreathPhase = 0;
+
+  function updateCloudWeather(elapsed: number) {
+    // Subtle slow breathing of desert cloud coverage over minutes
+    sharedCloudBiasUniform.value = cloudBaseBias + Math.sin(elapsed * 0.022 + cloudBreathPhase) * 0.014;
+  }
+
+  function randomizeSkyState(elapsed = 0) {
+    sharedSkySeedUniform.value.set(
+      Math.random() * 900 + 20,
+      Math.random() * 900 + 20,
+      Math.random() * 900 + 20
+    );
+    sharedSkySeed2Uniform.value.set(
+      Math.random() * 100 + 1,
+      Math.random() * 100 + 1,
+      Math.random() * 100 + 1,
+      Math.random() * 100 + 1
+    );
+    sharedCloudSeedUniform.value.set(
+      (Math.random() - 0.5) * 420,
+      (Math.random() - 0.5) * 420
+    );
+    // Ranges from lush scattered cumulus (-0.044) to crystal-clear starry desert night (+0.046)
+    cloudBaseBias = -0.044 + Math.random() * 0.090;
+    cloudBreathPhase = Math.random() * Math.PI * 2;
+    sharedSkyMoodUniform.value.set(
+      Math.random(),                          // x: airglow hue & strength
+      (Math.random() > 0.5 ? 1 : -1) * (0.45 + Math.random() * 0.65), // y: Venus side & spread
+      (Math.random() - 0.5) * 2.0,            // z: zodiacal lean & ring roll variation
+      Math.random()                           // w: Milky Way silver-blue <-> honey-amber shift
+    );
+    updateCloudWeather(elapsed);
+  }
+  randomizeSkyState(0);
+
+  // 1. Procedural Dynamic Atmospheric Sky Dome
   const skyGeo = new THREE.SphereGeometry(4200, 48, 28);
   const skyMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: SKY_VERTEX_SHADER,
     fragmentShader: SKY_FRAGMENT_SHADER,
     uniforms: {
-      uSunDir: { value: _sunVec.clone() },
-      uTime: { value: 0 },
+      uSunDir: sharedSunUniform,
+      uMoonDir: sharedMoonUniform,
+      uNightAmount: sharedNightUniform,
+      uMoonAmount: sharedMoonAmountUniform,
+      uExposure: sharedExposureUniform,
+      uTime: sharedTimeUniform,
+      uWindDir: sharedWindDirUniform,
+      uWindOffset: sharedWindOffsetUniform,
+      uWindSpeed: sharedWindSpeedUniform,
+      uWindGust: sharedWindGustUniform,
+      uSkySeed: sharedSkySeedUniform,
+      uSkySeed2: sharedSkySeed2Uniform,
+      uCloudSeed: sharedCloudSeedUniform,
+      uCloudBias: sharedCloudBiasUniform,
+      uSkyMood: sharedSkyMoodUniform,
+      ...sharedSkyUniforms,
+      ...sharedCloudUniforms,
     },
     side: THREE.BackSide,
     depthWrite: false,
@@ -343,18 +475,25 @@ export function createDesertScene(
     const hasParent = k < CLIP_LEVELS - 1 ? 1.0 : 0.0;
 
     const uniforms: Record<string, THREE.IUniform> = {
-      uSunDir: { value: _sunVec.clone() },
-      uTime: { value: 0 },
+      uSunDir: sharedSunUniform,
+      uMoonDir: sharedMoonUniform,
+      uLightDir: sharedLightUniform,
+      uNightAmount: sharedNightUniform,
+      uMoonAmount: sharedMoonAmountUniform,
+      uExposure: sharedExposureUniform,
+      uTime: sharedTimeUniform,
       uTerrainOffset: { value: new THREE.Vector2(0, 0) },
       uSnapUV: { value: new THREE.Vector2(0, 0) },
-      uCamXZ: { value: new THREE.Vector2(0, 0) },
-      uCamUV: { value: new THREE.Vector2(0, 0) },
+      uCamXZ: sharedCamXZUniform,
+      uCamUV: sharedCamUVUniform,
       uCellStep: { value: cellStep },
       uHasParent: { value: hasParent },
       uPrimaryRippleMap: { value: textures.primaryRippleMap },
       uSecondaryRippleMap: { value: textures.secondaryRippleMap },
       uGrainDetailMap: { value: textures.grainDetailMap },
       uSandColorMap: { value: textures.sandColorMap },
+      ...sharedSkyUniforms,
+      ...sharedTerrainLightUniforms,
     };
     const defines: Record<string, number> = {};
     if (k > 0) {
@@ -413,14 +552,16 @@ export function createDesertScene(
     vertexShader: WIND_DRIFT_VERTEX_SHADER,
     fragmentShader: WIND_DRIFT_FRAGMENT_SHADER,
     uniforms: {
-      uTime: { value: 0 },
-      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uTime: sharedTimeUniform,
+      uCamXZ: sharedCamXZUniform,
       uSpan: { value: dustSpan },
       uPixelRatio: { value: pixelRatio },
-      uSunDir: { value: _sunVec.clone() },
-      uWindOffset: { value: new THREE.Vector2(0, 0) },
-      uWindGust: { value: 0.58 },
+      uSunDir: sharedLightUniform,
+      uWindOffset: sharedWindOffsetUniform,
+      uWindGust: sharedWindGustUniform,
       uSpriteMap: { value: textures.dustSpriteMap },
+      uCoolDustCol: sharedParticleColorUniforms.uCoolDustCol,
+      uWarmDustCol: sharedParticleColorUniforms.uWarmDustCol,
     },
     transparent: true,
     depthWrite: false,
@@ -452,15 +593,18 @@ export function createDesertScene(
     vertexShader: SAND_GRAIN_VERTEX_SHADER,
     fragmentShader: SAND_GRAIN_FRAGMENT_SHADER,
     uniforms: {
-      uTime: { value: 0 },
-      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uTime: sharedTimeUniform,
+      uCamXZ: sharedCamXZUniform,
       uSpan: { value: sandGrainSpan },
       uPixelRatio: { value: pixelRatio },
-      uSunDir: { value: _sunVec.clone() },
-      uWindDir: { value: new THREE.Vector2(wind.dirX, wind.dirZ) },
-      uWindOffset: { value: new THREE.Vector2(0, 0) },
-      uWindSpeed: { value: wind.speed },
-      uWindGust: { value: wind.gust },
+      uSunDir: sharedLightUniform,
+      uWindDir: sharedWindDirUniform,
+      uWindOffset: sharedWindOffsetUniform,
+      uWindSpeed: sharedWindSpeedUniform,
+      uWindGust: sharedWindGustUniform,
+      uShadowGrainCol: sharedParticleColorUniforms.uShadowGrainCol,
+      uLitGrainCol: sharedParticleColorUniforms.uLitGrainCol,
+      uGrainGlintCol: sharedParticleColorUniforms.uGrainGlintCol,
     },
     transparent: true,
     depthWrite: false,
@@ -492,15 +636,17 @@ export function createDesertScene(
     vertexShader: DUST_MOTE_VERTEX_SHADER,
     fragmentShader: DUST_MOTE_FRAGMENT_SHADER,
     uniforms: {
-      uTime: { value: 0 },
-      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uTime: sharedTimeUniform,
+      uCamXZ: sharedCamXZUniform,
       uSpan: { value: dustMoteSpan },
       uPixelRatio: { value: pixelRatio },
-      uSunDir: { value: _sunVec.clone() },
-      uWindDir: { value: new THREE.Vector2(wind.dirX, wind.dirZ) },
-      uWindOffset: { value: new THREE.Vector2(0, 0) },
-      uWindSpeed: { value: wind.speed },
-      uWindGust: { value: wind.gust },
+      uSunDir: sharedLightUniform,
+      uWindDir: sharedWindDirUniform,
+      uWindOffset: sharedWindOffsetUniform,
+      uWindSpeed: sharedWindSpeedUniform,
+      uWindGust: sharedWindGustUniform,
+      uCoolMoteCol: sharedParticleColorUniforms.uCoolMoteCol,
+      uWarmMoteCol: sharedParticleColorUniforms.uWarmMoteCol,
     },
     transparent: true,
     depthWrite: false,
@@ -532,14 +678,17 @@ export function createDesertScene(
     vertexShader: SAND_SLIDE_VERTEX_SHADER,
     fragmentShader: SAND_SLIDE_FRAGMENT_SHADER,
     uniforms: {
-      uTime: { value: 0 },
-      uCamXZ: { value: new THREE.Vector2(0, 0) },
+      uTime: sharedTimeUniform,
+      uCamXZ: sharedCamXZUniform,
       uSpan: { value: sandSlideSpan },
       uPixelRatio: { value: pixelRatio },
-      uSunDir: { value: _sunVec.clone() },
-      uWindDir: { value: new THREE.Vector2(wind.dirX, wind.dirZ) },
-      uWindSpeed: { value: wind.speed },
-      uWindGust: { value: wind.gust },
+      uSunDir: sharedLightUniform,
+      uWindDir: sharedWindDirUniform,
+      uWindSpeed: sharedWindSpeedUniform,
+      uWindGust: sharedWindGustUniform,
+      uShadowSlideCol: sharedParticleColorUniforms.uShadowSlideCol,
+      uWarmSlideCol: sharedParticleColorUniforms.uWarmSlideCol,
+      uSlideGlintCol: sharedParticleColorUniforms.uSlideGlintCol,
     },
     transparent: true,
     depthWrite: false,
@@ -558,6 +707,73 @@ export function createDesertScene(
 
   const effects = createDesertCharacterEffects(charTextures.footprintMap, textures.dustSpriteMap);
   scene.add(effects.group);
+
+  function syncTimeOfDayUniforms(hour: number): void {
+    evaluateTimeOfDay(hour, tod);
+    sharedSunUniform.value.copy(tod.sunDir);
+    sharedMoonUniform.value.copy(tod.moonDir);
+    sharedLightUniform.value.copy(tod.lightDir);
+    sharedNightUniform.value = tod.nightAmount;
+    sharedMoonAmountUniform.value = tod.moonAmount;
+    sharedExposureUniform.value = tod.exposure;
+
+    sharedSkyUniforms.uZenithCol.value.copy(tod.zenithCol);
+    sharedSkyUniforms.uUpperSkyCol.value.copy(tod.upperSkyCol);
+    sharedSkyUniforms.uMidSkyCol.value.copy(tod.midSkyCol);
+    sharedSkyUniforms.uWarmHorizonCol.value.copy(tod.warmHorizonCol);
+    sharedSkyUniforms.uAntiHorizonCol.value.copy(tod.antiHorizonCol);
+    sharedSkyUniforms.uVenusCol.value.copy(tod.venusCol);
+    sharedSkyUniforms.uSolarHorizonCol.value.copy(tod.solarHorizonCol);
+    sharedSkyUniforms.uEarthShadowCol.value.copy(tod.earthShadowCol);
+    sharedSkyUniforms.uMieWideCol.value.copy(tod.mieWideCol);
+    sharedSkyUniforms.uMieTightCol.value.copy(tod.mieTightCol);
+    sharedSkyUniforms.uApronAntiCol.value.copy(tod.apronAntiCol);
+    sharedSkyUniforms.uApronSunCol.value.copy(tod.apronSunCol);
+    sharedSkyUniforms.uSunDiscLowCol.value.copy(tod.sunDiscLowCol);
+    sharedSkyUniforms.uSunDiscHighCol.value.copy(tod.sunDiscHighCol);
+    sharedSkyUniforms.uCoronaCol.value.copy(tod.coronaCol);
+
+    sharedCloudUniforms.uCloudCoolCol.value.copy(tod.cloudCoolCol);
+    sharedCloudUniforms.uCloudWarmCol.value.copy(tod.cloudWarmCol);
+    sharedCloudUniforms.uCloudEdgeCol.value.copy(tod.cloudEdgeCol);
+    sharedCloudUniforms.uCloudOpacity.value = tod.cloudOpacity;
+
+    sharedTerrainLightUniforms.uDirectLightCol.value.copy(tod.directLightCol);
+    sharedTerrainLightUniforms.uSkyFillZenith.value.copy(tod.skyFillZenith);
+    sharedTerrainLightUniforms.uSkyFillHorizon.value.copy(tod.skyFillHorizon);
+    sharedTerrainLightUniforms.uSandBounceCol.value.copy(tod.sandBounceCol);
+    sharedTerrainLightUniforms.uRimScatterCol.value.copy(tod.rimScatterCol);
+    sharedTerrainLightUniforms.uGlintCol.value.copy(tod.glintCol);
+    sharedTerrainLightUniforms.uFogGlazeCol.value.copy(tod.fogGlazeCol);
+    sharedTerrainLightUniforms.uFogDensityScale.value = tod.fogDensityScale;
+
+    sharedParticleColorUniforms.uCoolDustCol.value.copy(tod.coolDustCol);
+    sharedParticleColorUniforms.uWarmDustCol.value.copy(tod.warmDustCol);
+    sharedParticleColorUniforms.uShadowGrainCol.value.copy(tod.shadowGrainCol);
+    sharedParticleColorUniforms.uLitGrainCol.value.copy(tod.litGrainCol);
+    sharedParticleColorUniforms.uGrainGlintCol.value.copy(tod.grainGlintCol);
+    sharedParticleColorUniforms.uCoolMoteCol.value.copy(tod.coolMoteCol);
+    sharedParticleColorUniforms.uWarmMoteCol.value.copy(tod.warmMoteCol);
+    sharedParticleColorUniforms.uShadowSlideCol.value.copy(tod.shadowSlideCol);
+    sharedParticleColorUniforms.uWarmSlideCol.value.copy(tod.warmSlideCol);
+    sharedParticleColorUniforms.uSlideGlintCol.value.copy(tod.slideGlintCol);
+
+    sunKeyLight.color.copy(tod.keyColor);
+    sunKeyLight.intensity = tod.keyIntensity;
+    twilightHemi.color.copy(tod.hemiSkyColor);
+    twilightHemi.groundColor.copy(tod.hemiGroundColor);
+    twilightHemi.intensity = tod.hemiIntensity;
+    antiSunRim.color.copy(tod.rimColor);
+    antiSunRim.intensity = tod.rimIntensity;
+    scene.environmentIntensity = tod.envIntensity;
+    if (scene.background instanceof THREE.Color) {
+      scene.background.copy(tod.bgColor);
+    }
+    renderer.toneMappingExposure = tod.exposure;
+
+    effects.setTimeLighting(tod);
+  }
+  syncTimeOfDayUniforms(currentTimeHour);
 
   const shadowCapsules: ShadowCapsule[] = Array.from({ length: 2 }, () => ({
     ax: 0,
@@ -597,6 +813,15 @@ export function createDesertScene(
   let tpTargetOrbitPitch = 0.2;
   let tpDistance = 3.95;
   let tpTargetDistance = 3.95;
+
+  // First-person eye-level camera state
+  let fpYaw = startPose.yaw - 0.12;
+  let fpTargetYaw = fpYaw;
+  let fpPitch = -0.02;
+  let fpTargetPitch = -0.02;
+  let fpBobPhase = 0;
+  let fpBobAmp = 0;
+  let fpLandingDip = 0;
 
   // Aerial free-glide camera state (preserved mode)
   let posX = startPose.x;
@@ -685,6 +910,9 @@ export function createDesertScene(
     let prevMaxU = 0;
     let prevMaxV = 0;
 
+    sharedCamXZUniform.value.set(refX, refZ);
+    sharedCamUVUniform.value.set(camU, camV);
+
     for (let k = 0; k < CLIP_LEVELS; k++) {
       const mat = clipMaterials[k];
       const cellStep = CLIP_CELL_STEPS[k];
@@ -696,8 +924,6 @@ export function createDesertScene(
 
       mat.uniforms.uTerrainOffset.value.set(offX, offZ);
       mat.uniforms.uSnapUV.value.set(snapU, snapV);
-      mat.uniforms.uCamXZ.value.set(refX, refZ);
-      mat.uniforms.uCamUV.value.set(camU, camV);
 
       if (k > 0) {
         // Inset cutout slightly by 0.25 child cells so floating-point precision can never leave a 1px pinhole seam
@@ -721,11 +947,6 @@ export function createDesertScene(
       prevMaxU = snapU + halfExtent;
       prevMaxV = snapV + halfExtent;
     }
-
-    dustMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
-    grainSheetMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
-    moteMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
-    slideMat.uniforms.uCamXZ.value.set(camera.position.x, camera.position.z);
   }
 
   applyCameraTransform();
@@ -758,6 +979,10 @@ export function createDesertScene(
       const sens = 0.0046;
       tpTargetOrbitYaw -= dx * sens;
       tpTargetOrbitPitch = THREE.MathUtils.clamp(tpTargetOrbitPitch + dy * sens, -0.34, 0.98);
+    } else if (cameraMode === 'first-person') {
+      const sens = 0.0038;
+      fpTargetYaw -= dx * sens;
+      fpTargetPitch = THREE.MathUtils.clamp(fpTargetPitch - dy * sens, -1.24, 1.38);
     } else {
       const sens = 0.0032;
       targetYaw -= dx * sens;
@@ -774,6 +999,7 @@ export function createDesertScene(
 
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    if (cameraMode === 'first-person') return;
     const zoomFactor = Math.exp(e.deltaY * 0.0012);
     if (cameraMode === 'third-person') {
       tpTargetDistance = THREE.MathUtils.clamp(tpTargetDistance * zoomFactor, 1.4, 14.5);
@@ -784,6 +1010,7 @@ export function createDesertScene(
 
   const onTouchMove = (e: TouchEvent) => {
     if (e.touches.length === 2) {
+      if (cameraMode === 'first-person') return;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
@@ -820,7 +1047,7 @@ export function createDesertScene(
       code === 'KeyQ' ||
       code === 'KeyE'
     ) {
-      if (code === 'Space' && cameraMode === 'third-person') {
+      if (code === 'Space' && (cameraMode === 'third-person' || cameraMode === 'first-person')) {
         e.preventDefault();
         if (!prevSpacePressed) {
           jumpBuffer = 0.16;
@@ -908,6 +1135,14 @@ export function createDesertScene(
     wind.update(elapsedTime, dt);
     onWindChangeCb?.(wind.speed, wind.gust);
 
+    if (Math.abs(targetTimeHour - currentTimeHour) > 0.0004) {
+      currentTimeHour = THREE.MathUtils.damp(currentTimeHour, targetTimeHour, 14, dt);
+      if (Math.abs(targetTimeHour - currentTimeHour) <= 0.0004) {
+        currentTimeHour = targetTimeHour;
+      }
+      syncTimeOfDayUniforms(currentTimeHour);
+    }
+
     let moveF = 0;
     let moveR = 0;
     if (keys.has('KeyW') || keys.has('ArrowUp')) moveF += 1;
@@ -916,12 +1151,20 @@ export function createDesertScene(
     if (keys.has('KeyA') || keys.has('ArrowLeft')) moveR -= 1;
     const isSprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
 
-    if (cameraMode === 'third-person') {
-      human.root.visible = true;
+    if (cameraMode === 'third-person' || cameraMode === 'first-person') {
+      const isFirstPerson = cameraMode === 'first-person';
+      human.root.visible = !isFirstPerson;
       effects.setVisible(true);
 
-      // Move traveler relative to camera horizontal orbit direction
-      _forward.set(-Math.sin(tpOrbitYaw), 0, -Math.cos(tpOrbitYaw)).normalize();
+      // Update first-person look orientation smoothly before movement basis
+      if (isFirstPerson) {
+        fpYaw = dampAngle(fpYaw, fpTargetYaw, 16, dt);
+        fpPitch = THREE.MathUtils.damp(fpPitch, fpTargetPitch, 16, dt);
+      }
+
+      const activeLookYaw = isFirstPerson ? fpYaw : tpOrbitYaw;
+      // Move traveler relative to active camera horizontal facing direction
+      _forward.set(-Math.sin(activeLookYaw), 0, -Math.cos(activeLookYaw)).normalize();
       _right.crossVectors(_forward, _worldUp).normalize();
 
       const groundHere = sampleRenderedTerrainHeight(playerX, playerZ, camera.position.x, camera.position.z);
@@ -954,9 +1197,11 @@ export function createDesertScene(
         desiredVX = dirX * targetSpeed * windSpeedScale;
         desiredVZ = dirZ * targetSpeed * windSpeedScale;
 
-        // Smoothly rotate traveler to face travel direction
-        const targetFacing = Math.atan2(-dirX, -dirZ);
-        playerYaw = dampAngle(playerYaw, targetFacing, 9.5, dt);
+        // Smoothly rotate traveler to face travel direction (or look direction in first-person)
+        const targetFacing = isFirstPerson ? fpYaw : Math.atan2(-dirX, -dirZ);
+        playerYaw = dampAngle(playerYaw, targetFacing, isFirstPerson ? 14 : 9.5, dt);
+      } else if (isFirstPerson) {
+        playerYaw = dampAngle(playerYaw, fpYaw, 10, dt);
       }
 
       const accelLambda = hasMove ? 7.8 : 9.2;
@@ -986,6 +1231,9 @@ export function createDesertScene(
           playerY = groundNext;
           playerGrounded = true;
           const impactPower = THREE.MathUtils.clamp(landingImpactVel / 9.5, 0.45, 1.15);
+          if (isFirstPerson) {
+            fpLandingDip = Math.min(0.24, impactPower * 0.16);
+          }
           sandTracks.stampCrater(
             playerX,
             playerZ,
@@ -1035,7 +1283,7 @@ export function createDesertScene(
         lastFurrowZ = playerZ;
       }
 
-      // Update smooth rounded bean rig + live wind-coupled red cloth cape physics
+      // Update smooth rounded bean rig + live wind-coupled red cloth cape physics (still drives footsteps & shadow in 1st-person)
       human.update({
         dt,
         elapsed: elapsedTime,
@@ -1069,57 +1317,89 @@ export function createDesertScene(
       effects.updateShadow(playerX, playerZ, shadowCapsules, capCount, _footL, _footR);
       effects.updateParticles(dt, wind.dirX, wind.dirZ, wind.speed);
 
-      // Keep sun key & rim lights tracking around player for crisp precision
-      sunKeyLight.position.set(playerX + _sunVec.x * 28, playerY + _sunVec.y * 28, playerZ + _sunVec.z * 28);
+      // Keep sun/moon key & rim lights tracking around player for crisp precision
+      sunKeyLight.position.set(
+        playerX + tod.lightDir.x * 28,
+        playerY + tod.lightDir.y * 28,
+        playerZ + tod.lightDir.z * 28
+      );
       sunKeyLight.target.position.set(playerX, playerY + 1.0, playerZ);
       sunKeyLight.target.updateMatrixWorld();
 
-      antiSunRim.position.set(playerX - _sunVec.x * 18, playerY + 9, playerZ - _sunVec.z * 18);
+      antiSunRim.position.set(
+        playerX - tod.lightDir.x * 18,
+        playerY + 9,
+        playerZ - tod.lightDir.z * 18
+      );
       antiSunRim.target.position.set(playerX, playerY + 1.0, playerZ);
       antiSunRim.target.updateMatrixWorld();
 
-      // Smooth third-person orbit camera with subtle over-shoulder rule-of-thirds offset & terrain guard
-      tpOrbitYaw = dampAngle(tpOrbitYaw, tpTargetOrbitYaw, 10.5, dt);
-      tpOrbitPitch = THREE.MathUtils.damp(tpOrbitPitch, tpTargetOrbitPitch, 10.5, dt);
-      tpDistance = THREE.MathUtils.damp(tpDistance, tpTargetDistance, 8.5, dt);
+      if (isFirstPerson) {
+        // First-person eye-height camera with subtle organic stride head-bob & landing dip
+        const moveRatio = playerGrounded ? THREE.MathUtils.clamp(horizSpeed / maxRun, 0, 1) : 0;
+        const bobTargetAmp = moveRatio > 0.04 ? (isSprinting ? 0.068 : 0.036) * Math.min(1, moveRatio * 2.2) : 0;
+        fpBobAmp = THREE.MathUtils.damp(fpBobAmp, bobTargetAmp, 9, dt);
+        fpLandingDip = THREE.MathUtils.damp(fpLandingDip, 0, 11, dt);
+        if (playerGrounded && horizSpeed > 0.25) {
+          fpBobPhase += dt * (isSprinting ? 11.4 : 7.2);
+        }
+        const bobY = Math.sin(fpBobPhase) * fpBobAmp;
+        const bobSide = Math.cos(fpBobPhase * 0.5) * fpBobAmp * 0.42;
 
-      const sinOY = Math.sin(tpOrbitYaw);
-      const cosOY = Math.cos(tpOrbitYaw);
-      const cosOP = Math.cos(tpOrbitPitch);
-      const sinOP = Math.sin(tpOrbitPitch);
+        const eyeX = playerX + _right.x * bobSide;
+        const eyeZ = playerZ + _right.z * bobSide;
+        const eyeFloor = sampleRenderedTerrainHeight(eyeX, eyeZ) + 0.55;
+        const eyeY = Math.max(eyeFloor, playerY + 1.56 + bobY - fpLandingDip);
 
-      // Slight right shoulder offset fades smoothly to center at extreme close-up inspection
-      const shoulderScale = THREE.MathUtils.smoothstep(tpDistance, 1.8, 3.8) * 0.18;
-      _lookTarget.set(
-        playerX + cosOY * shoulderScale,
-        playerY + 0.94 + (tpDistance < 2.4 ? 0.14 * (1 - (tpDistance - 1.4) / 1.0) : 0),
-        playerZ - sinOY * shoulderScale
-      );
-      _camLookCur.x = THREE.MathUtils.damp(_camLookCur.x, _lookTarget.x, 12, dt);
-      _camLookCur.y = THREE.MathUtils.damp(_camLookCur.y, _lookTarget.y, 10, dt);
-      _camLookCur.z = THREE.MathUtils.damp(_camLookCur.z, _lookTarget.z, 12, dt);
+        camera.position.set(eyeX, eyeY, eyeZ);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = fpYaw;
+        camera.rotation.x = fpPitch;
+        camera.rotation.z = Math.cos(fpBobPhase * 0.5) * fpBobAmp * 0.14;
+      } else {
+        // Smooth third-person orbit camera with subtle over-shoulder rule-of-thirds offset & terrain guard
+        tpOrbitYaw = dampAngle(tpOrbitYaw, tpTargetOrbitYaw, 10.5, dt);
+        tpOrbitPitch = THREE.MathUtils.damp(tpOrbitPitch, tpTargetOrbitPitch, 10.5, dt);
+        tpDistance = THREE.MathUtils.damp(tpDistance, tpTargetDistance, 8.5, dt);
 
-      const desiredCamX = _camLookCur.x + sinOY * cosOP * tpDistance;
-      const desiredCamZ = _camLookCur.z + cosOY * cosOP * tpDistance;
-      const camGroundY = Math.max(
-        sampleRenderedTerrainHeight(desiredCamX, desiredCamZ, camera.position.x, camera.position.z),
-        sampleRenderedTerrainHeight(
-          (desiredCamX + _camLookCur.x) * 0.5,
-          (desiredCamZ + _camLookCur.z) * 0.5,
-          camera.position.x,
-          camera.position.z
-        ) - 0.18
-      );
-      const desiredCamY = Math.max(camGroundY + 0.48, _camLookCur.y + sinOP * tpDistance + 0.14);
+        const sinOY = Math.sin(tpOrbitYaw);
+        const cosOY = Math.cos(tpOrbitYaw);
+        const cosOP = Math.cos(tpOrbitPitch);
+        const sinOP = Math.sin(tpOrbitPitch);
 
-      _camTargetPos.set(desiredCamX, desiredCamY, desiredCamZ);
-      camera.position.x = THREE.MathUtils.damp(camera.position.x, _camTargetPos.x, 12, dt);
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, _camTargetPos.y, 10, dt);
-      camera.position.z = THREE.MathUtils.damp(camera.position.z, _camTargetPos.z, 12, dt);
-      // Hard terrain floor guard so damped camera motion never dips below sharp sand crests
-      const hardFloorY = sampleRenderedTerrainHeight(camera.position.x, camera.position.z) + 0.36;
-      if (camera.position.y < hardFloorY) camera.position.y = hardFloorY;
-      camera.lookAt(_camLookCur);
+        // Slight right shoulder offset fades smoothly to center at extreme close-up inspection
+        const shoulderScale = THREE.MathUtils.smoothstep(tpDistance, 1.8, 3.8) * 0.18;
+        _lookTarget.set(
+          playerX + cosOY * shoulderScale,
+          playerY + 0.94 + (tpDistance < 2.4 ? 0.14 * (1 - (tpDistance - 1.4) / 1.0) : 0),
+          playerZ - sinOY * shoulderScale
+        );
+        _camLookCur.x = THREE.MathUtils.damp(_camLookCur.x, _lookTarget.x, 12, dt);
+        _camLookCur.y = THREE.MathUtils.damp(_camLookCur.y, _lookTarget.y, 10, dt);
+        _camLookCur.z = THREE.MathUtils.damp(_camLookCur.z, _lookTarget.z, 12, dt);
+
+        const desiredCamX = _camLookCur.x + sinOY * cosOP * tpDistance;
+        const desiredCamZ = _camLookCur.z + cosOY * cosOP * tpDistance;
+        const camGroundY = Math.max(
+          sampleRenderedTerrainHeight(desiredCamX, desiredCamZ, camera.position.x, camera.position.z),
+          sampleRenderedTerrainHeight(
+            (desiredCamX + _camLookCur.x) * 0.5,
+            (desiredCamZ + _camLookCur.z) * 0.5,
+            camera.position.x,
+            camera.position.z
+          ) - 0.18
+        );
+        const desiredCamY = Math.max(camGroundY + 0.48, _camLookCur.y + sinOP * tpDistance + 0.14);
+
+        _camTargetPos.set(desiredCamX, desiredCamY, desiredCamZ);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, _camTargetPos.x, 12, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, _camTargetPos.y, 10, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, _camTargetPos.z, 12, dt);
+        // Hard terrain floor guard so damped camera motion never dips below sharp sand crests
+        const hardFloorY = sampleRenderedTerrainHeight(camera.position.x, camera.position.z) + 0.36;
+        if (camera.position.y < hardFloorY) camera.position.y = hardFloorY;
+        camera.lookAt(_camLookCur);
+      }
     } else {
       // Aerial free-glide mode (original Dusk Dunes experience)
       human.root.visible = false;
@@ -1179,34 +1459,19 @@ export function createDesertScene(
 
     applyCameraTransform();
 
-    skyMat.uniforms.uTime.value = elapsedTime;
-    dustMat.uniforms.uTime.value = elapsedTime;
-    dustMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
-    dustMat.uniforms.uWindGust.value = wind.gust;
-    grainSheetMat.uniforms.uTime.value = elapsedTime;
-    grainSheetMat.uniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
-    grainSheetMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
-    grainSheetMat.uniforms.uWindSpeed.value = wind.speed;
-    grainSheetMat.uniforms.uWindGust.value = wind.gust;
-    moteMat.uniforms.uTime.value = elapsedTime;
-    moteMat.uniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
-    moteMat.uniforms.uWindOffset.value.set(wind.offsetX, wind.offsetZ);
-    moteMat.uniforms.uWindSpeed.value = wind.speed;
-    moteMat.uniforms.uWindGust.value = wind.gust;
-    slideMat.uniforms.uTime.value = elapsedTime;
-    slideMat.uniforms.uWindDir.value.set(wind.dirX, wind.dirZ);
-    slideMat.uniforms.uWindSpeed.value = wind.speed;
-    slideMat.uniforms.uWindGust.value = wind.gust;
-    for (let k = 0; k < CLIP_LEVELS; k++) {
-      clipMaterials[k].uniforms.uTime.value = elapsedTime;
-    }
+    sharedTimeUniform.value = elapsedTime;
+    sharedWindDirUniform.value.set(wind.dirX, wind.dirZ);
+    sharedWindOffsetUniform.value.set(wind.offsetX, wind.offsetZ);
+    sharedWindSpeedUniform.value = wind.speed;
+    sharedWindGustUniform.value = wind.gust;
+    updateCloudWeather(elapsedTime);
 
-    sandTracks.flush();
+    sandTracks.flush(renderer);
     renderer.render(scene, camera);
     scheduleNext();
   }
 
-  sandTracks.flush();
+  sandTracks.flush(renderer);
   renderer.render(scene, camera);
   scheduleNext();
 
@@ -1216,41 +1481,79 @@ export function createDesertScene(
     },
     setCameraMode: (nextMode: CameraMode) => {
       if (nextMode === cameraMode) return;
+      const prevMode = cameraMode;
       cameraMode = nextMode;
-      if (nextMode === 'third-person') {
-        // Place traveler neatly beneath current aerial view
-        playerX = posX;
-        playerZ = posZ;
-        playerY = sampleRenderedTerrainHeight(playerX, playerZ);
-        playerYaw = currentYaw;
-        prevPlayerYaw = currentYaw;
-        playerVelX = 0;
-        playerVelZ = 0;
-        playerVelY = 0;
-        playerGrounded = true;
-        tpOrbitYaw = currentYaw;
-        tpTargetOrbitYaw = currentYaw;
+
+      if (nextMode === 'first-person') {
+        if (prevMode === 'aerial') {
+          playerX = posX;
+          playerZ = posZ;
+          playerY = sampleRenderedTerrainHeight(playerX, playerZ);
+          playerVelX = 0;
+          playerVelZ = 0;
+          playerVelY = 0;
+          playerGrounded = true;
+          fpYaw = currentYaw;
+          fpTargetYaw = currentYaw;
+          fpPitch = THREE.MathUtils.clamp(currentPitch, -1.24, 1.38);
+          fpTargetPitch = fpPitch;
+          playerYaw = currentYaw;
+          prevPlayerYaw = currentYaw;
+          lastFurrowX = playerX;
+          lastFurrowZ = playerZ;
+          sandTracks.clearAll();
+          sandTracks.update(playerX, playerZ, 0.016);
+        } else {
+          // Seamless step from third-person right into the traveler's perspective
+          fpYaw = tpOrbitYaw;
+          fpTargetYaw = tpOrbitYaw;
+          fpPitch = -0.02;
+          fpTargetPitch = -0.02;
+        }
+        fpBobAmp = 0;
+        fpLandingDip = 0;
+      } else if (nextMode === 'third-person') {
+        if (prevMode === 'aerial') {
+          // Place traveler neatly beneath current aerial view
+          playerX = posX;
+          playerZ = posZ;
+          playerY = sampleRenderedTerrainHeight(playerX, playerZ);
+          playerYaw = currentYaw;
+          prevPlayerYaw = currentYaw;
+          playerVelX = 0;
+          playerVelZ = 0;
+          playerVelY = 0;
+          playerGrounded = true;
+          tpOrbitYaw = currentYaw;
+          tpTargetOrbitYaw = currentYaw;
+          lastFurrowX = playerX;
+          lastFurrowZ = playerZ;
+          sandTracks.clearAll();
+          sandTracks.update(playerX, playerZ, 0.016);
+        } else {
+          // Pull smoothly out behind where the player was looking in first-person
+          tpOrbitYaw = fpYaw;
+          tpTargetOrbitYaw = fpYaw;
+        }
         tpOrbitPitch = 0.2;
         tpTargetOrbitPitch = 0.2;
         tpDistance = 3.95;
         tpTargetDistance = 3.95;
         _camLookCur.set(playerX, playerY + 0.94, playerZ);
-        lastFurrowX = playerX;
-        lastFurrowZ = playerZ;
-        sandTracks.clearAll();
-        sandTracks.update(playerX, playerZ, 0.016);
       } else {
-        // Launch aerial view seamlessly from behind the traveler
+        // Launch aerial view seamlessly from behind/above the traveler
         posX = camera.position.x;
         posZ = camera.position.z;
         const g = getDesertHeight(posX, posZ);
         targetAltitude = Math.max(2.4, camera.position.y - g);
         currentAltitude = targetAltitude;
         currentCamY = camera.position.y;
-        targetYaw = tpOrbitYaw;
-        currentYaw = tpOrbitYaw;
-        targetPitch = -0.055;
-        currentPitch = -0.055;
+        const launchYaw = prevMode === 'first-person' ? fpYaw : tpOrbitYaw;
+        const launchPitch = prevMode === 'first-person' ? THREE.MathUtils.clamp(fpPitch, -0.78, 0.92) : -0.055;
+        targetYaw = launchYaw;
+        currentYaw = launchYaw;
+        targetPitch = launchPitch;
+        currentPitch = launchPitch;
         velX = 0;
         velZ = 0;
       }
@@ -1260,6 +1563,9 @@ export function createDesertScene(
     },
     setOnWindChange: (cb) => {
       onWindChangeCb = cb;
+    },
+    setTimeOfDay: (hour: number) => {
+      targetTimeHour = Math.max(0, Math.min(24, hour));
     },
     resetView: () => {
       const p = findScenicStart();
@@ -1290,6 +1596,14 @@ export function createDesertScene(
       tpTargetOrbitPitch = 0.2;
       tpDistance = 3.95;
       tpTargetDistance = 3.95;
+      fpYaw = p.yaw - 0.12;
+      fpTargetYaw = fpYaw;
+      fpPitch = -0.02;
+      fpTargetPitch = -0.02;
+      fpBobPhase = 0;
+      fpBobAmp = 0;
+      randomizeSkyState(elapsedTime);
+      fpLandingDip = 0;
       _camLookCur.set(playerX, playerY + 0.94, playerZ);
       lastFurrowX = playerX;
       lastFurrowZ = playerZ;
