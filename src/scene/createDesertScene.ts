@@ -5,6 +5,7 @@ import { createDesertTextures, type DesertTextureSet } from './desertTextures';
 import { createCharacterTextures } from './characterTextures';
 import { createHumanBody, type ShadowCapsule } from './createHumanBody';
 import { createDesertCharacterEffects } from './desertEffects';
+import { createSandTrackField, TRACK_WORLD_SPAN } from './sandTrackField';
 import {
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
@@ -269,6 +270,7 @@ export function createDesertScene(
   );
 
   const textures: DesertTextureSet = createDesertTextures(renderer);
+  const sandTracks = createSandTrackField();
 
   // 1. Procedural Dusk Atmospheric Sky Dome
   const skyGeo = new THREE.SphereGeometry(4200, 48, 28);
@@ -314,6 +316,9 @@ export function createDesertScene(
       uSecondaryRippleMap: { value: textures.secondaryRippleMap },
       uGrainDetailMap: { value: textures.grainDetailMap },
       uSandColorMap: { value: textures.sandColorMap },
+      uTrackMap: { value: sandTracks.texture },
+      uTrackCenter: { value: sandTracks.center },
+      uTrackSpan: { value: TRACK_WORLD_SPAN },
     };
     if (k > 0) {
       uniforms.uCutoutRect = { value: new THREE.Vector4(0, 0, 0, 0) };
@@ -410,6 +415,9 @@ export function createDesertScene(
   let prevPlayerYaw = playerYaw;
   let jumpBuffer = 0;
   let prevSpacePressed = false;
+  let lastFurrowX = playerX;
+  let lastFurrowZ = playerZ;
+  let landingImpactVel = 0;
 
   // Third-person orbit camera state (slightly right-of-shoulder cinematic framing)
   let tpOrbitYaw = startPose.yaw - 0.12;
@@ -445,7 +453,9 @@ export function createDesertScene(
   let lastPointerY = 0;
   let activePinchDist: number | null = null;
 
-  // Initialize character & shadow pose immediately on frame 0
+  // Initialize character, resting sand impression & shadow pose immediately on frame 0
+  sandTracks.stampCrater(playerX, playerZ, 0.32, 0.36, 0.22);
+  sandTracks.update(playerX, playerZ, 0);
   human.update({
     dt: 0.016,
     elapsed: 0,
@@ -802,22 +812,28 @@ export function createDesertScene(
         playerVelY = 6.2;
         playerGrounded = false;
         jumpBuffer = 0;
-        effects.spawnFootstep(playerX, playerY, playerZ, playerYaw, true, 0.85);
-        effects.spawnFootstep(playerX, playerY, playerZ, playerYaw, false, 0.85);
+        landingImpactVel = 0;
+        sandTracks.stampCrater(playerX, playerZ, 0.34, 0.78, 0.56);
+        effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 18, 0.92);
       }
 
       const groundNext = sampleRenderedTerrainHeight(playerX, playerZ, camera.position.x, camera.position.z);
       if (!playerGrounded) {
         playerVelY -= 16.5 * dt;
+        landingImpactVel = Math.max(landingImpactVel, -playerVelY);
         playerY += playerVelY * dt;
         if (playerY <= groundNext) {
           playerY = groundNext;
           playerGrounded = true;
-          onFootstepCb?.(0.95);
+          const impactPower = THREE.MathUtils.clamp(landingImpactVel / 9.5, 0.45, 1.15);
+          sandTracks.stampCrater(playerX, playerZ, 0.42 + impactPower * 0.14, 0.92 * impactPower, 0.68 * impactPower);
+          effects.spawnSandBurst(playerX, playerZ, playerVelX, playerVelZ, 26, impactPower);
+          onFootstepCb?.(Math.min(1, 0.55 + impactPower * 0.45));
           playerVelY = 0;
+          landingImpactVel = 0;
         }
       } else {
-        // Stay flush on dune crests and troughs unless moving fast off a sharp lip
+        // Stay flush on dune crests and troughs
         playerY = groundNext;
         playerVelY = 0;
       }
@@ -829,7 +845,24 @@ export function createDesertScene(
       const turnRate = dt > 0.0001 ? yawDelta / dt : 0;
       prevPlayerYaw = playerYaw;
 
-      // Update articulated realistic human rig + scarf physics
+      // Update rolling GPU sand displacement window & wind erosion
+      sandTracks.update(playerX, playerZ, dt);
+
+      // Continuous soft base drag furrow when moving across dunes (Dune/Journey plowed sand trail)
+      if (playerGrounded && horizSpeed > 0.35) {
+        const moveDist = Math.hypot(playerX - lastFurrowX, playerZ - lastFurrowZ);
+        if (moveDist >= 0.14) {
+          const speedNorm = THREE.MathUtils.clamp(horizSpeed / maxRun, 0, 1);
+          sandTracks.stampFurrow(playerX, playerZ, playerYaw, 0.24 + speedNorm * 0.06, 0.22 + speedNorm * 0.18);
+          lastFurrowX = playerX;
+          lastFurrowZ = playerZ;
+        }
+      } else {
+        lastFurrowX = playerX;
+        lastFurrowZ = playerZ;
+      }
+
+      // Update smooth rounded bean rig + silky red cloth cape physics
       human.update({
         dt,
         elapsed: elapsedTime,
@@ -846,8 +879,12 @@ export function createDesertScene(
         velX: playerVelX,
         velZ: playerVelZ,
         onFootStrike: (fx, fy, fz, heading, isLeft, intensity) => {
-          effects.spawnFootstep(fx, fy, fz, heading, isLeft, intensity);
+          sandTracks.stampFootstep(fx, fz, heading, isLeft, intensity);
+          effects.spawnFootstep(fx, fy, fz, heading, isLeft, intensity, playerVelX, playerVelZ);
           onFootstepCb?.(intensity);
+        },
+        onCapeBrushSand: (cx, cz, strength) => {
+          sandTracks.stampCapeBrush(cx, cz, strength);
         },
       });
 
@@ -1006,6 +1043,10 @@ export function createDesertScene(
         tpDistance = 3.95;
         tpTargetDistance = 3.95;
         _camLookCur.set(playerX, playerY + 0.94, playerZ);
+        lastFurrowX = playerX;
+        lastFurrowZ = playerZ;
+        sandTracks.clearAll();
+        sandTracks.update(playerX, playerZ, 0.016);
       } else {
         // Launch aerial view seamlessly from behind the traveler
         posX = camera.position.x;
@@ -1055,6 +1096,10 @@ export function createDesertScene(
       tpDistance = 3.95;
       tpTargetDistance = 3.95;
       _camLookCur.set(playerX, playerY + 0.94, playerZ);
+      lastFurrowX = playerX;
+      lastFurrowZ = playerZ;
+      sandTracks.clearAll();
+      sandTracks.update(playerX, playerZ, 0.016);
 
       applyCameraTransform();
     },
@@ -1077,6 +1122,7 @@ export function createDesertScene(
 
       human.dispose();
       effects.dispose();
+      sandTracks.dispose();
       charTextures.dispose();
       envTex.dispose();
 

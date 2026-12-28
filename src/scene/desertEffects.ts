@@ -2,15 +2,14 @@ import * as THREE from 'three';
 import {
   DESERT_NOISE_GLSL,
   sampleRenderedTerrainHeight,
-  sampleRenderedTerrainNormal,
   SUN_DIRECTION,
   WIND_DIR,
 } from './desertNoise';
 import type { ShadowCapsule } from './createHumanBody';
 
 const MAX_CAPSULES = 10;
-const FOOTPRINT_COUNT = 52;
-const PUFF_COUNT = 64;
+const PUFF_COUNT = 80;
+const GRAIN_COUNT = 128;
 
 const SHADOW_VERTEX_SHADER = /* glsl */ `
 precision highp float;
@@ -30,7 +29,7 @@ void main() {
   float across = position.z * 7.8;
   vec2 worldXZ = uCenterXZ + fwd * along + right * across;
 
-  float h = sampleDesertHeight(worldXZ) + 0.028;
+  float h = sampleDesertHeight(worldXZ) + 0.022;
   vec3 worldPos = vec3(worldXZ.x, h, worldXZ.y);
   vWorldPos = worldPos;
   gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
@@ -50,7 +49,6 @@ uniform vec3 uFootR;
 in vec3 vWorldPos;
 out vec4 fragColor;
 
-// Shortest distance from ray (ro + t*rd, t >= 0) to line segment (a..b), returning (dist, rayT)
 vec2 raySegmentClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
   vec3 ba = b - a;
   vec3 oa = ro - a;
@@ -96,15 +94,12 @@ void main() {
     vec2 res = raySegmentClosest(ro, rd, a, b);
     float dist = res.x;
     float t = res.y;
-    // Physically softened dusk penumbra grows smoothly with distance from body
-    float penumbra = 0.025 + t * 0.042;
+    float penumbra = 0.024 + t * 0.042;
     float occ = 1.0 - smoothstep(r * 0.55, r + penumbra, dist);
-    // Fade far tail softly so shadow blends seamlessly into twilight dunes
     float distFade = exp(-t * 0.075);
     shadow = max(shadow, occ * distFade);
   }
 
-  // Grounded contact ambient occlusion right underneath both leather boots
   float aoL = (1.0 - smoothstep(0.08, 0.34, length(vWorldPos.xz - uFootL.xz))) *
     (1.0 - smoothstep(0.0, 0.45, max(0.0, uFootL.y - vWorldPos.y)));
   float aoR = (1.0 - smoothstep(0.08, 0.34, length(vWorldPos.xz - uFootR.xz))) *
@@ -114,7 +109,6 @@ void main() {
   float alpha = max(shadow * 0.56, contactAO);
   if (alpha < 0.01) discard;
 
-  // Cool indigo-plum dusk shadow hue matching twilight sky fill
   vec3 shadowTint = vec3(0.045, 0.032, 0.068);
   fragColor = vec4(shadowTint, alpha);
 }
@@ -130,30 +124,25 @@ export interface DesertCharacterEffects {
     footL: THREE.Vector3,
     footR: THREE.Vector3
   ) => void;
-  spawnFootstep: (x: number, y: number, z: number, heading: number, isLeft: boolean, intensity: number) => void;
+  spawnFootstep: (x: number, y: number, z: number, heading: number, isLeft: boolean, intensity: number, velX?: number, velZ?: number) => void;
+  spawnSandBurst: (x: number, z: number, velX: number, velZ: number, grainCount: number, power: number) => void;
   updateParticles: (dt: number) => void;
   setVisible: (visible: boolean) => void;
   dispose: () => void;
 }
 
-const _dummy = new THREE.Object3D();
-const _up = new THREE.Vector3(0, 1, 0);
-const _normal = new THREE.Vector3();
-const _quat = new THREE.Quaternion();
-const _yawQuat = new THREE.Quaternion();
-const _color = new THREE.Color();
 const _sunVec = new THREE.Vector3(SUN_DIRECTION.x, SUN_DIRECTION.y, SUN_DIRECTION.z).normalize();
 const _windUx = WIND_DIR.x / Math.hypot(WIND_DIR.x, WIND_DIR.z);
 const _windUz = WIND_DIR.z / Math.hypot(WIND_DIR.x, WIND_DIR.z);
 
 export function createDesertCharacterEffects(
-  footprintMap: THREE.Texture,
+  _footprintMap: THREE.Texture,
   dustSpriteMap: THREE.Texture
 ): DesertCharacterEffects {
   const group = new THREE.Group();
   group.name = 'CharacterEffects';
 
-  // 1. Terrain-Conforming Analytic Dusk Shadow Mesh
+  // 1. Terrain-Conforming Analytic Dusk Shadow Mesh (no floating footprint planes!)
   const shadowGeo = new THREE.PlaneGeometry(1, 1, 28, 18);
   shadowGeo.rotateX(-Math.PI / 2);
 
@@ -191,53 +180,26 @@ export function createDesertCharacterEffects(
   shadowMesh.renderOrder = 7;
   group.add(shadowMesh);
 
-  // 2. Terrain-Aligned Rounded Bean Sand-Dimple Trail (InstancedMesh)
-  const fpGeo = new THREE.PlaneGeometry(0.24, 0.24);
-  fpGeo.rotateX(-Math.PI / 2);
-  const fpMat = new THREE.MeshBasicMaterial({
-    map: footprintMap,
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-    opacity: 0.72,
-    toneMapped: false,
-  });
-  const footprints = new THREE.InstancedMesh(fpGeo, fpMat, FOOTPRINT_COUNT);
-  footprints.frustumCulled = false;
-  footprints.renderOrder = 6;
-  const fpAges = new Float32Array(FOOTPRINT_COUNT);
-  const fpLife = 28; // Wind gently buries footprints after ~28s
-  fpAges.fill(fpLife + 1);
-  const fpZeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
-  for (let i = 0; i < FOOTPRINT_COUNT; i++) {
-    footprints.setMatrixAt(i, fpZeroMatrix);
-    footprints.setColorAt(i, new THREE.Color(1, 1, 1));
-  }
-  footprints.instanceMatrix.needsUpdate = true;
-  if (footprints.instanceColor) footprints.instanceColor.needsUpdate = true;
-  group.add(footprints);
-
-  let fpCursor = 0;
-
-  // 3. Soft Wind-Carried Sand Footstep Dust Puffs
+  // 2. Soft Wind-Carried Sand Dust Veil Blooming Strictly at Ground Contact
   const puffPositions = new Float32Array(PUFF_COUNT * 3);
   const puffAges = new Float32Array(PUFF_COUNT);
   const puffLife = new Float32Array(PUFF_COUNT);
   const puffVel = new Float32Array(PUFF_COUNT * 3);
   puffAges.fill(99);
+  for (let i = 0; i < PUFF_COUNT; i++) {
+    puffPositions[i * 3 + 1] = -999;
+  }
 
   const puffGeo = new THREE.BufferGeometry();
   puffGeo.setAttribute('position', new THREE.BufferAttribute(puffPositions, 3));
   const puffMat = new THREE.PointsMaterial({
     map: dustSpriteMap,
-    size: 0.65,
+    size: 0.78,
     sizeAttenuation: true,
     transparent: true,
     depthWrite: false,
-    opacity: 0.42,
-    color: new THREE.Color(0xdfb18c),
+    opacity: 0.34,
+    color: new THREE.Color(0xe6b58b),
     toneMapped: false,
   });
   const puffs = new THREE.Points(puffGeo, puffMat);
@@ -246,10 +208,33 @@ export function createDesertCharacterEffects(
   group.add(puffs);
   let puffCursor = 0;
 
-  function sampleTerrainNormal(wx: number, wz: number, out: THREE.Vector3): THREE.Vector3 {
-    sampleRenderedTerrainNormal(wx, wz, out);
-    return out;
+  // 3. Ballistic Displaced Sand Grains / Clods (arc & land directly on exact terrain height!)
+  const grainPositions = new Float32Array(GRAIN_COUNT * 3);
+  const grainVel = new Float32Array(GRAIN_COUNT * 3);
+  const grainAges = new Float32Array(GRAIN_COUNT);
+  const grainLife = new Float32Array(GRAIN_COUNT);
+  grainAges.fill(99);
+  for (let i = 0; i < GRAIN_COUNT; i++) {
+    grainPositions[i * 3 + 1] = -999;
   }
+
+  const grainGeo = new THREE.BufferGeometry();
+  grainGeo.setAttribute('position', new THREE.BufferAttribute(grainPositions, 3));
+  const grainMat = new THREE.PointsMaterial({
+    map: dustSpriteMap,
+    size: 0.14,
+    sizeAttenuation: true,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.85,
+    color: new THREE.Color(0xd1915f),
+    toneMapped: false,
+  });
+  const grains = new THREE.Points(grainGeo, grainMat);
+  grains.frustumCulled = false;
+  grains.renderOrder = 10;
+  group.add(grains);
+  let grainCursor = 0;
 
   function updateShadow(
     playerX: number,
@@ -270,80 +255,126 @@ export function createDesertCharacterEffects(
     shadowMat.uniforms.uFootR.value.copy(footR);
   }
 
-  function spawnFootstep(x: number, _y: number, z: number, heading: number, isLeft: boolean, intensity: number): void {
+  function spawnGrain(x: number, groundY: number, z: number, vx: number, vy: number, vz: number, life: number): void {
+    const g = grainCursor;
+    grainPositions[g * 3] = x;
+    grainPositions[g * 3 + 1] = groundY + 0.03;
+    grainPositions[g * 3 + 2] = z;
+    grainVel[g * 3] = vx;
+    grainVel[g * 3 + 1] = vy;
+    grainVel[g * 3 + 2] = vz;
+    grainAges[g] = 0;
+    grainLife[g] = life;
+    grainCursor = (grainCursor + 1) % GRAIN_COUNT;
+  }
+
+  function spawnPuff(x: number, groundY: number, z: number, vx: number, vy: number, vz: number, life: number): void {
+    const p = puffCursor;
+    puffPositions[p * 3] = x;
+    puffPositions[p * 3 + 1] = groundY + 0.045;
+    puffPositions[p * 3 + 2] = z;
+    puffVel[p * 3] = vx;
+    puffVel[p * 3 + 1] = vy;
+    puffVel[p * 3 + 2] = vz;
+    puffAges[p] = 0;
+    puffLife[p] = life;
+    puffCursor = (puffCursor + 1) % PUFF_COUNT;
+  }
+
+  function spawnFootstep(
+    x: number,
+    _y: number,
+    z: number,
+    heading: number,
+    isLeft: boolean,
+    intensity: number,
+    velX = 0,
+    velZ = 0
+  ): void {
     const groundY = sampleRenderedTerrainHeight(x, z);
-    sampleTerrainNormal(x, z, _normal);
+    // Kick displaced sand outward & slightly backward opposite push-off
+    const rightX = Math.cos(heading);
+    const rightZ = -Math.sin(heading);
+    const outSign = isLeft ? -1 : 1;
 
-    // Stamp footprint aligned to rendered terrain slope and heading
-    _quat.setFromUnitVectors(_up, _normal);
-    _yawQuat.setFromAxisAngle(_up, heading);
-    _quat.multiply(_yawQuat);
+    const grainBurst = Math.round(5 + intensity * 7);
+    for (let k = 0; k < grainBurst; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spread = 0.08 + Math.random() * 0.14;
+      const radial = 0.55 + Math.random() * 1.15 * intensity;
+      spawnGrain(
+        x + Math.cos(ang) * spread,
+        groundY,
+        z + Math.sin(ang) * spread,
+        -velX * 0.28 + rightX * outSign * 0.35 + Math.cos(ang) * radial + _windUx * 0.4,
+        1.15 + Math.random() * 1.45 * (0.6 + intensity * 0.6),
+        -velZ * 0.28 + rightZ * outSign * 0.35 + Math.sin(ang) * radial + _windUz * 0.4,
+        0.45 + Math.random() * 0.38
+      );
+    }
+    grainGeo.attributes.position.needsUpdate = true;
 
-    _dummy.position.set(x, groundY + 0.018, z);
-    _dummy.quaternion.copy(_quat);
-    _dummy.scale.set(isLeft ? 1 : -1, 1, 0.92 + intensity * 0.14);
-    _dummy.updateMatrix();
-    footprints.setMatrixAt(fpCursor, _dummy.matrix);
-    fpAges[fpCursor] = 0;
-    const tone = 0.85 + (1 - intensity) * 0.15;
-    _color.setRGB(tone, tone, tone);
-    footprints.setColorAt(fpCursor, _color);
-    footprints.instanceMatrix.needsUpdate = true;
-    if (footprints.instanceColor) footprints.instanceColor.needsUpdate = true;
-    fpCursor = (fpCursor + 1) % FOOTPRINT_COUNT;
+    const puffBurst = intensity > 0.72 ? 3 : 2;
+    for (let k = 0; k < puffBurst; k++) {
+      spawnPuff(
+        x + (Math.random() - 0.5) * 0.22,
+        groundY,
+        z + (Math.random() - 0.5) * 0.22,
+        _windUx * (0.85 + Math.random() * 0.85) - velX * 0.15 + (Math.random() - 0.5) * 0.4,
+        0.22 + Math.random() * 0.36 * intensity,
+        _windUz * (0.85 + Math.random() * 0.85) - velZ * 0.15 + (Math.random() - 0.5) * 0.4,
+        0.85 + Math.random() * 0.65
+      );
+    }
+    puffGeo.attributes.position.needsUpdate = true;
+  }
 
-    // Kick up 2-3 soft sand puffs drifting subtly downwind
-    const burst = intensity > 0.78 ? 4 : 2;
-    for (let k = 0; k < burst; k++) {
-      const p = puffCursor;
-      const spread = (Math.random() - 0.5) * 0.24;
-      puffPositions[p * 3] = x + spread;
-      puffPositions[p * 3 + 1] = groundY + 0.08 + Math.random() * 0.06;
-      puffPositions[p * 3 + 2] = z + (Math.random() - 0.5) * 0.24;
+  function spawnSandBurst(x: number, z: number, velX: number, velZ: number, grainCount: number, power: number): void {
+    const groundY = sampleRenderedTerrainHeight(x, z);
+    for (let k = 0; k < grainCount; k++) {
+      const ang = (k / grainCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spd = (0.9 + Math.random() * 1.6) * power;
+      spawnGrain(
+        x + Math.cos(ang) * (0.12 + Math.random() * 0.16),
+        groundY,
+        z + Math.sin(ang) * (0.12 + Math.random() * 0.16),
+        Math.cos(ang) * spd - velX * 0.2 + _windUx * 0.45,
+        (1.4 + Math.random() * 1.65) * power,
+        Math.sin(ang) * spd - velZ * 0.2 + _windUz * 0.45,
+        0.5 + Math.random() * 0.45
+      );
+    }
+    grainGeo.attributes.position.needsUpdate = true;
 
-      puffVel[p * 3] = _windUx * (0.7 + Math.random() * 0.9) + (Math.random() - 0.5) * 0.55;
-      puffVel[p * 3 + 1] = 0.28 + Math.random() * 0.42 * intensity;
-      puffVel[p * 3 + 2] = _windUz * (0.7 + Math.random() * 0.9) + (Math.random() - 0.5) * 0.55;
-
-      puffAges[p] = 0;
-      puffLife[p] = 0.85 + Math.random() * 0.65;
-      puffCursor = (puffCursor + 1) % PUFF_COUNT;
+    const pCount = Math.round(5 + power * 4);
+    for (let k = 0; k < pCount; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.5 + Math.random() * 0.85) * power;
+      spawnPuff(
+        x + Math.cos(ang) * 0.2,
+        groundY,
+        z + Math.sin(ang) * 0.2,
+        Math.cos(ang) * spd + _windUx * 0.9,
+        0.24 + Math.random() * 0.48 * power,
+        Math.sin(ang) * spd + _windUz * 0.9,
+        1.0 + Math.random() * 0.8
+      );
     }
     puffGeo.attributes.position.needsUpdate = true;
   }
 
   function updateParticles(dt: number): void {
-    let anyFp = false;
-    for (let i = 0; i < FOOTPRINT_COUNT; i++) {
-      if (fpAges[i] <= fpLife) {
-        fpAges[i] += dt;
-        const fade = Math.max(0, 1 - fpAges[i] / fpLife);
-        if (fade <= 0.005) {
-          footprints.setMatrixAt(i, fpZeroMatrix);
-          footprints.instanceMatrix.needsUpdate = true;
-        } else {
-          // Darken less as sand blows back into the print
-          const lift = 1 - fade;
-          _color.setRGB(1 + lift * 0.1, 1 + lift * 0.08, 1 + lift * 0.06);
-          footprints.setColorAt(i, _color);
-          anyFp = true;
-        }
-      }
-    }
-    if (anyFp && footprints.instanceColor) footprints.instanceColor.needsUpdate = true;
-
     let anyPuff = false;
     for (let i = 0; i < PUFF_COUNT; i++) {
       if (puffAges[i] < puffLife[i]) {
         puffAges[i] += dt;
-        const lifeT = puffAges[i] / puffLife[i];
-        if (lifeT >= 1) {
+        if (puffAges[i] >= puffLife[i]) {
           puffPositions[i * 3 + 1] = -999;
         } else {
           puffPositions[i * 3] += puffVel[i * 3] * dt;
           puffPositions[i * 3 + 1] += puffVel[i * 3 + 1] * dt;
           puffPositions[i * 3 + 2] += puffVel[i * 3 + 2] * dt;
-          puffVel[i * 3 + 1] *= 1 - Math.min(1, dt * 1.8);
+          puffVel[i * 3 + 1] *= 1 - Math.min(1, dt * 1.9);
         }
         anyPuff = true;
       }
@@ -351,12 +382,45 @@ export function createDesertCharacterEffects(
     if (anyPuff) {
       puffGeo.attributes.position.needsUpdate = true;
     }
+
+    let anyGrain = false;
+    for (let i = 0; i < GRAIN_COUNT; i++) {
+      if (grainAges[i] < grainLife[i]) {
+        grainAges[i] += dt;
+        if (grainAges[i] >= grainLife[i]) {
+          grainPositions[i * 3 + 1] = -999;
+        } else {
+          grainVel[i * 3 + 1] -= 11.5 * dt;
+          grainVel[i * 3] += _windUx * 1.3 * dt;
+          grainVel[i * 3 + 2] += _windUz * 1.3 * dt;
+
+          const nx = grainPositions[i * 3] + grainVel[i * 3] * dt;
+          const ny = grainPositions[i * 3 + 1] + grainVel[i * 3 + 1] * dt;
+          const nz = grainPositions[i * 3 + 2] + grainVel[i * 3 + 2] * dt;
+          const groundY = sampleRenderedTerrainHeight(nx, nz);
+
+          if (ny <= groundY + 0.015) {
+            grainAges[i] = grainLife[i];
+            grainPositions[i * 3 + 1] = -999;
+          } else {
+            grainPositions[i * 3] = nx;
+            grainPositions[i * 3 + 1] = ny;
+            grainPositions[i * 3 + 2] = nz;
+          }
+        }
+        anyGrain = true;
+      }
+    }
+    if (anyGrain) {
+      grainGeo.attributes.position.needsUpdate = true;
+    }
   }
 
   return {
     group,
     updateShadow,
     spawnFootstep,
+    spawnSandBurst,
     updateParticles,
     setVisible: (visible: boolean) => {
       group.visible = visible;
@@ -364,10 +428,10 @@ export function createDesertCharacterEffects(
     dispose: () => {
       shadowGeo.dispose();
       shadowMat.dispose();
-      fpGeo.dispose();
-      fpMat.dispose();
       puffGeo.dispose();
       puffMat.dispose();
+      grainGeo.dispose();
+      grainMat.dispose();
     },
   };
 }

@@ -35,6 +35,7 @@ export interface HumanAnimationState {
     isLeft: boolean,
     intensity: number
   ) => void;
+  onCapeBrushSand?: (worldX: number, worldZ: number, strength: number) => void;
 }
 
 export interface HumanBodyRig {
@@ -631,6 +632,18 @@ export function createHumanBody(textures: CharacterTextureSet): HumanBodyRig {
           simX[c] = pColX[c];
           simY[c] = pColY[c];
           simZ[c] = pColZ[c];
+        }
+      }
+    }
+
+    // Whisper-soft cape hem drag brush into sand when trailing edge grazes the dunes
+    if (state.onCapeBrushSand && state.speed > 0.2) {
+      const hemStart = (CAPE_ROWS - 1) * CAPE_COLS;
+      for (let c = 1; c < CAPE_COLS - 1; c += 4) {
+        const i = hemStart + c;
+        const groundY = sampleRenderedTerrainHeight(simX[i], simZ[i]);
+        if (simY[i] <= groundY + 0.06) {
+          state.onCapeBrushSand(simX[i], simZ[i], Math.min(1, state.speed / 3.0));
         }
       }
     }

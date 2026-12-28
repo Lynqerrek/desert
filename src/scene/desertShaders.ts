@@ -306,6 +306,9 @@ uniform sampler2D uPrimaryRippleMap;
 uniform sampler2D uSecondaryRippleMap;
 uniform sampler2D uGrainDetailMap;
 uniform sampler2D uSandColorMap;
+uniform sampler2D uTrackMap;
+uniform vec2 uTrackCenter;
+uniform float uTrackSpan;
 uniform float uTime;
 #ifdef ENABLE_CUTOUT
 uniform vec4 uCutoutRect; // (minU, minV, maxU, maxV) of child clipmap level in wind-aligned meters
@@ -687,6 +690,63 @@ void main() {
 
   float ripplePatch = smoothstep(0.22, 0.78, dValueNoise(worldXZ * 0.019 + vec2(12.3, -8.7)));
 
+  // Persistent GPU sand displacement trail (Dune-style compacted cavities & sunlit raised berms)
+  float trackH = 0.0;
+  float trackCompact = 0.0;
+  float trackAO = 0.0;
+  vec2 trackGradTB = vec2(0.0);
+  float trackShadow = 1.0;
+  vec2 trackRel = worldXZ - uTrackCenter;
+  float trackBoxDist = max(abs(trackRel.x), abs(trackRel.y));
+  float trackWindowMask = (1.0 - smoothstep(7.0, 8.7, trackBoxDist)) * (1.0 - smoothstep(28.0, 52.0, dist));
+  if (trackWindowMask > 0.002) {
+    float neutral = 128.0 / 255.0;
+    float trackTexel = 1.0 / 384.0;
+    vec2 trackUV = fract(worldXZ / uTrackSpan);
+
+    // Subtle 2-step view-ray parallax offset so footprints show true recessed 3D depth obliquely
+    float pGuard = smoothstep(0.14, 0.45, abs(Vts.z)) * (1.0 - smoothstep(14.0, 38.0, dist));
+    if (pGuard > 0.01) {
+      vec2 vDirUV = (V.xz / max(abs(Vts.z), 0.35)) * (0.088 * pGuard / uTrackSpan);
+      float h0 = (textureLod(uTrackMap, trackUV, 0.0).r - neutral) * 2.0;
+      vec2 uv1 = fract(trackUV + vDirUV * h0 * 0.55);
+      float h1 = (textureLod(uTrackMap, uv1, 0.0).r - neutral) * 2.0;
+      trackUV = fract(trackUV + vDirUV * (h0 * 0.45 + h1 * 0.55));
+    }
+
+    vec4 tCenter = textureLod(uTrackMap, trackUV, 0.0);
+    trackH = (tCenter.r - neutral) * 2.0 * trackWindowMask;
+    trackCompact = tCenter.g * trackWindowMask;
+    trackAO = tCenter.b * trackWindowMask;
+
+    // 4-tap finite difference displaced sand berm normal (smooth across bilinear filtered texels)
+    float hL = (textureLod(uTrackMap, fract(trackUV - vec2(trackTexel, 0.0)), 0.0).r - neutral) * 2.0;
+    float hR = (textureLod(uTrackMap, fract(trackUV + vec2(trackTexel, 0.0)), 0.0).r - neutral) * 2.0;
+    float hD = (textureLod(uTrackMap, fract(trackUV - vec2(0.0, trackTexel)), 0.0).r - neutral) * 2.0;
+    float hU = (textureLod(uTrackMap, fract(trackUV + vec2(0.0, trackTexel)), 0.0).r - neutral) * 2.0;
+    vec2 tGradXZ = vec2(hL - hR, hD - hU) * 2.25 * trackWindowMask;
+    trackGradTB = vec2(dot(tGradXZ, wDir), dot(tGradXZ, wPerp));
+
+    // 4-step sun-direction horizon occlusion so raised berms cast crisp dusk shadows inside tracks
+    if (trackCompact > 0.02 && Lts.z > 0.03) {
+      float rawH = (tCenter.r - neutral) * 2.0;
+      vec2 sStep = normalize(L.xz + vec2(0.0001)) * (trackTexel * 1.45);
+      float maxOcc = 0.0;
+      for (int s = 1; s <= 4; s++) {
+        float fs = float(s);
+        float sh = (textureLod(uTrackMap, fract(trackUV + sStep * fs), 0.0).r - neutral) * 2.0;
+        float occ = (sh - rawH - fs * 0.045) * 2.45;
+        maxOcc = max(maxOcc, occ);
+      }
+      trackShadow = 1.0 - clamp(maxOcc, 0.0, 1.0) * 0.62 * trackWindowMask * smoothstep(0.03, 0.24, Lts.z);
+    }
+
+    // Smooth/erase untouched wind ripples inside pressed tracks and fresh pushed-out sand berms
+    float rippleErase = 1.0 - clamp(trackCompact * 0.9, 0.0, 0.92);
+    primaryRippleFade *= rippleErase;
+    secondaryRippleFade *= mix(1.0, rippleErase, 0.72);
+  }
+
   // 2. TRUE TANGENT-SPACE PARALLAX OCCLUSION MAPPING with cached stochastic bases
   vec2 nAccumTB = vec2(0.0);
   float rippleHeight = 0.5;
@@ -780,9 +840,9 @@ void main() {
   }
 
   // Soft-limit combined stacked tangent tilt so overlapping layers never flip N backward on curves
-  vec2 rawPerturb = nAccumTB * 0.68;
+  vec2 rawPerturb = nAccumTB * 0.68 + trackGradTB;
   float pLen = length(rawPerturb);
-  float softLen = pLen / (1.0 + pLen / 0.88);
+  float softLen = pLen / (1.0 + pLen / 1.15);
   vec2 clampedPerturb = pLen > 0.0001 ? rawPerturb * (softLen / pLen) : vec2(0.0);
   // True tangent-space normal composition onto (T, B, macroN)
   vec3 microTS = normalize(vec3(clampedPerturb.x, clampedPerturb.y, 1.0));
@@ -822,12 +882,23 @@ void main() {
     baseAlbedo *= grainMod;
   }
 
+  // Exposed slightly darker cooler compacted subsurface sand inside cavities & brighter dry pushed-out berms
+  if (trackCompact > 0.005) {
+    float bermLift = clamp(trackH * 1.15, 0.0, 1.0);
+    baseAlbedo = mix(baseAlbedo, baseAlbedo * vec3(0.76, 0.69, 0.66), clamp(trackAO * 0.85, 0.0, 0.75));
+    baseAlbedo *= 1.0 + bermLift * 0.085;
+  }
+
   // 5. Original PBR Material Calibration (per-texel Roughness + dielectric F0 = 0.042)
   float packedCrest = clamp(crestMicroMask * 0.6 + rippleHeight * 0.4, 0.0, 1.0);
   float roughness = clamp(
-    mix(0.88, 0.60, packedCrest * 0.72 + slipFaceMask * 0.28) + (0.5 - grainHeight) * 0.12 + mineralMask * 0.08,
+    mix(0.88, 0.60, packedCrest * 0.72 + slipFaceMask * 0.28) +
+      (0.5 - grainHeight) * 0.12 +
+      mineralMask * 0.08 +
+      clamp(trackH, 0.0, 1.0) * 0.14 -
+      trackAO * 0.14,
     0.48,
-    0.96
+    0.97
   );
   vec3 F0 = vec3(0.042);
 
@@ -851,16 +922,17 @@ void main() {
     float occ3 = (hStep3 - (hSelf + L.y * 44.0)) * 0.072;
     macroShadow = 1.0 - clamp(smoothstep(0.05, 0.96, max(max(occ1, occ2), occ3)), 0.0, 0.89);
   }
-  float totalShadow = macroShadow * microSelfShadow;
+  float totalShadow = macroShadow * microSelfShadow * trackShadow;
 
-  // Stacked crevice AO darkens deep inter-ripple valleys (clamped [0, 1] to prevent extrapolation!)
+  // Stacked crevice AO darkens deep inter-ripple valleys & displaced footprint bowls (clamped [0, 1])
   float hemiAO = clamp(0.66 + 0.34 * macroN.y * (0.65 + 0.35 * altNorm), 0.50, 1.0);
   float aoWeight = clamp(primaryRippleFade * 0.72 + secondaryRippleFade * 0.28, 0.0, 1.0);
+  float trackCreviceAO = 1.0 - clamp(trackAO * 0.48, 0.0, 0.52);
   float stackedAO = mix(
     1.0,
     (0.76 + 0.24 * rippleHeight) * (0.88 + 0.12 * secondaryHeight) * (0.94 + 0.06 * grainHeight),
     aoWeight
-  );
+  ) * trackCreviceAO;
 
   // Direct dusk sun light (energy-conserving Oren-Nayar diffuse + Cook-Torrance GGX specular)
   vec3 F = fresnelSchlick(HdotV, F0);
