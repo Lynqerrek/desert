@@ -410,7 +410,11 @@ vec3 evalCubeStarLayer(
   float radius,
   float intensity,
   float time,
-  float scintAmt
+  float scintAmt,
+  float nightAmt,
+  float emergeStart,
+  float emergeEnd,
+  float elevBias
 ) {
   vec2 g = uv * scale;
   vec2 id = floor(g);
@@ -419,11 +423,17 @@ vec3 evalCubeStarLayer(
   float h = cHash(seed);
   if (h <= threshold) return vec3(0.0);
 
-  vec2 jitter = (vec2(cHash(seed + vec2(3.1, 9.7)), cHash(seed + vec2(23.7, 5.3))) - 0.5) * 0.42;
-  float d = length(f - jitter);
-
   float magNorm = smoothstep(threshold, 0.9985, h);
   float magPow = magNorm * magNorm;
+
+  // Individual per-star emergence so stars pop into view one by one as dusk deepens
+  float appearSeed = cHash(seed + vec2(83.1, 17.9));
+  float appearAt = min(mix(emergeStart, emergeEnd, clamp(appearSeed * 0.72 + (1.0 - magNorm) * 0.28, 0.0, 1.0)) + elevBias, 0.925);
+  float appearFade = smoothstep(appearAt, appearAt + 0.065, nightAmt);
+  if (appearFade <= 0.002) return vec3(0.0);
+
+  vec2 jitter = (vec2(cHash(seed + vec2(3.1, 9.7)), cHash(seed + vec2(23.7, 5.3))) - 0.5) * 0.42;
+  float d = length(f - jitter);
 
   // Desert atmospheric scintillation: crisp steady points at zenith, subtle shimmer near horizon
   float twPhase = time * (1.15 + fract(h * 53.0) * 2.6) + h * 110.0;
@@ -440,7 +450,7 @@ vec3 evalCubeStarLayer(
   float aa = max(fwidth(d) * 1.15, safeR * 0.22);
   float core = smoothstep(min(safeR + aa, 0.28), safeR * 0.08, d);
   float lum = core * (0.28 + 0.72 * magPow);
-  return hue * lum * twinkle * intensity;
+  return hue * lum * twinkle * intensity * appearFade;
 }
 
 // 3x3 neighbor-sampled hero star layer so soft optical halos smoothly cross cell borders with ZERO square cutoffs
@@ -452,7 +462,11 @@ vec3 evalCubeStarLayerHalo(
   float radius,
   float intensity,
   float time,
-  float scintAmt
+  float scintAmt,
+  float nightAmt,
+  float emergeStart,
+  float emergeEnd,
+  float elevBias
 ) {
   vec2 g = uv * scale;
   vec2 baseId = floor(g);
@@ -467,12 +481,19 @@ vec3 evalCubeStarLayerHalo(
       float h = cHash(seed);
       if (h <= threshold) continue;
 
+      float magNorm = smoothstep(threshold, 0.9985, h);
+      float magPow = magNorm * magNorm;
+
+      // Brightest hero stars pierce twilight first, each with its own arrival timing
+      float appearSeed = cHash(seed + vec2(83.1, 17.9));
+      float appearAt = min(mix(emergeStart, emergeEnd, clamp(appearSeed * 0.64 + (1.0 - magNorm) * 0.36, 0.0, 1.0)) + elevBias, 0.925);
+      float appearFade = smoothstep(appearAt, appearAt + 0.06, nightAmt);
+      if (appearFade <= 0.002) continue;
+
       vec2 jitter = (vec2(cHash(seed + vec2(3.1, 9.7)), cHash(seed + vec2(23.7, 5.3))) - 0.5) * 0.66;
       float d = length((baseF - off) - jitter);
       if (d > 1.15) continue;
 
-      float magNorm = smoothstep(threshold, 0.9985, h);
-      float magPow = magNorm * magNorm;
       float twPhase = time * (1.15 + fract(h * 53.0) * 2.6) + h * 110.0;
       float twinkle = 1.0 - scintAmt * (0.5 - 0.5 * sin(twPhase)) * (0.35 + 0.65 * fract(h * 19.0));
 
@@ -487,18 +508,20 @@ vec3 evalCubeStarLayerHalo(
       if (h > 0.990) {
         halo = exp(-d * 6.8) * smoothstep(1.15, 0.35, d) * smoothstep(0.990, 0.9995, h) * 0.44;
       }
-      acc += hue * (core + halo) * twinkle * intensity;
+      acc += hue * (core + halo) * twinkle * intensity * appearFade;
     }
   }
   return acc;
 }
 
-vec3 evalStarField(vec3 dir, float worldY, float time) {
+vec3 evalStarField(vec3 dir, float worldY, float time, float nightAmt) {
   float elevMask = smoothstep(0.015, 0.16, worldY);
-  if (elevMask <= 0.004) return vec3(0.0);
+  if (elevMask <= 0.004 || nightAmt <= 0.005) return vec3(0.0);
 
   // Scintillation intensifies through thicker desert air close to the horizon
   float scintAmt = mix(0.68, 0.22, smoothstep(0.04, 0.55, worldY));
+  // High-zenith stars pierce the darkening twilight slightly earlier than low-horizon stars
+  float elevBias = mix(0.11, -0.02, smoothstep(0.06, 0.58, worldY));
 
   float faceId = 0.0;
   vec2 uv = cubeStarCoord(dir, faceId);
@@ -525,16 +548,16 @@ vec3 evalStarField(vec3 dir, float worldY, float time) {
   float faintThresh = mix(0.916, 0.946, fract(uSkySeed2.z * 0.59));
 
   vec3 acc = vec3(0.0);
-  // Hero magnitude 0–1 stars with true seamless 3x3 neighbor optical glow
-  acc += evalCubeStarLayerHalo(uv + uv1, faceId + s1, heroScale, 0.970, 0.145, 2.05, time, scintAmt * 0.85) * faceEdgeFade;
-  // Medium crisp desert stars (guaranteed zero cell clipping)
-  acc += evalCubeStarLayer(uv + uv2, faceId + s2, midScale, 0.954, 0.165, 1.18, time, scintAmt) * faceEdgeFade;
-  // Dense faint dark-sky background stars visible only in unpolluted deserts
-  acc += evalCubeStarLayer(uv + uv3, faceId + s3, 118.0, faintThresh, 0.175, 0.68, time, scintAmt * 0.7) * faceEdgeFade;
-  // Ultra-fine sparkling distant star field scattered widely across the vault
-  acc += evalCubeStarLayer(uv + uv4, faceId + s4, 184.0, 0.930, 0.175, 0.46, time, scintAmt * 0.5) * faceEdgeFade;
+  // Hero magnitude 0–1 stars emerge first, individually scattered through dusk
+  acc += evalCubeStarLayerHalo(uv + uv1, faceId + s1, heroScale, 0.970, 0.145, 2.05, time, scintAmt * 0.85, nightAmt, 0.03, 0.38, elevBias) * faceEdgeFade;
+  // Medium crisp desert stars appear progressively through blue hour
+  acc += evalCubeStarLayer(uv + uv2, faceId + s2, midScale, 0.954, 0.165, 1.18, time, scintAmt, nightAmt, 0.22, 0.66, elevBias) * faceEdgeFade;
+  // Dense faint dark-sky background stars trickle in after blue hour
+  acc += evalCubeStarLayer(uv + uv3, faceId + s3, 118.0, faintThresh, 0.175, 0.68, time, scintAmt * 0.7, nightAmt, 0.44, 0.88, elevBias) * faceEdgeFade;
+  // Ultra-fine sparkling distant star field emerges last under full desert darkness
+  acc += evalCubeStarLayer(uv + uv4, faceId + s4, 184.0, 0.930, 0.175, 0.46, time, scintAmt * 0.5, nightAmt, 0.58, 0.93, elevBias) * faceEdgeFade;
 
-  // 4 procedural Pleiades-like tight open star clusters scattered freshly across the sky every visit
+  // 4 procedural Pleiades-like tight open star clusters scattered freshly across the sky every night
   for (int c = 0; c < 4; c++) {
     float cf = float(c);
     float cAz = fract(uSkySeed2.x * (2.17 + cf * 3.11) + uSkySeed.z * (0.07 + cf * 0.03)) * 6.283185;
@@ -546,8 +569,9 @@ vec3 evalStarField(vec3 dir, float worldY, float time) {
       vec3 cUp = cross(cDir, cRight);
       vec2 clUV = vec2(dot(dir - cDir, cRight), dot(dir - cDir, cUp)) / 0.058;
       float clEnv = exp(-dot(clUV, clUV) * 2.1);
-      vec3 clStars = evalCubeStarLayerHalo(clUV * 0.45, 73.0 + cf * 29.0 + s1 * 0.3, 18.0, 0.72, 0.16, 1.38, time, scintAmt * 0.6);
-      acc += (clStars * vec3(0.84, 0.94, 1.24) + vec3(0.025, 0.038, 0.068) * clEnv) * smoothstep(0.078, 0.02, dC);
+      vec3 clStars = evalCubeStarLayerHalo(clUV * 0.45, 73.0 + cf * 29.0 + s1 * 0.3, 18.0, 0.72, 0.16, 1.38, time, scintAmt * 0.6, nightAmt, 0.36, 0.84, elevBias);
+      float clGlowFade = smoothstep(0.45, 0.90, nightAmt);
+      acc += (clStars * vec3(0.84, 0.94, 1.24) + vec3(0.025, 0.038, 0.068) * clEnv * clGlowFade) * smoothstep(0.078, 0.02, dC);
     }
   }
 
@@ -854,8 +878,8 @@ vec3 evalDesertMilkyWay(vec3 dir, float worldY, float time) {
   float mwFace = 0.0;
   vec2 mwCubeUV = cubeStarCoord(g, mwFace);
   float dSeed = floor(fract(uSkySeed.z * 0.37 + uSkySeed2.w * 0.53) * 179.0) * 1.37;
-  vec3 dustStars = evalCubeStarLayer(mwCubeUV + mwSeed.xy * 0.11, mwFace + 31.0 + dSeed, 148.0, 0.855, 0.175, 0.92, time, 0.22);
-  dustStars += evalCubeStarLayer(mwCubeUV - mwSeed.yz * 0.13, mwFace + 67.0 + dSeed * 1.4, 236.0, 0.835, 0.175, 0.66, time, 0.16);
+  vec3 dustStars = evalCubeStarLayer(mwCubeUV + mwSeed.xy * 0.11, mwFace + 31.0 + dSeed, 148.0, 0.855, 0.175, 0.92, time, 0.22, uNightAmount, 0.46, 0.90, 0.0);
+  dustStars += evalCubeStarLayer(mwCubeUV - mwSeed.yz * 0.13, mwFace + 67.0 + dSeed * 1.4, 236.0, 0.835, 0.175, 0.66, time, 0.16, uNightAmount, 0.56, 0.94, 0.0);
 
   vec3 dustHue = mix(vec3(0.78, 0.86, 1.12), vec3(1.18, 0.95, 0.68), smoothstep(0.16, 0.86, wideCore * 0.85 + starCloudPeaks * 0.35));
   float dustBandMask = exp(-spineLat2 * 38.0) * (0.40 + 0.72 * starBillows) * transmittance;
@@ -1104,7 +1128,7 @@ void main() {
     //    airglow, zodiacal light, gegenschein, Venus & gliding satellite
     //    (all cleanly occluded behind the large ringed moon and passing volumetric clouds)
     vec3 venus = evalVenusStar(dir);
-    if (uNightAmount > 0.01) {
+    if (uNightAmount > 0.005) {
       float moonWash = 1.0;
       if (uMoonDir.y > -0.04) {
         float moonAng = acos(clamp(dot(dir, uMoonDir), -1.0, 1.0));
@@ -1113,8 +1137,10 @@ void main() {
 
       vec3 airglow = evalDesertAirglow(dir, uTime) * smoothstep(0.28, 0.92, uNightAmount);
       vec3 zodiacal = evalZodiacalAndGegenschein(dir);
-      vec3 milkyWay = evalDesertMilkyWay(dir, dir.y, uTime) * uNightAmount * moonWash;
-      vec3 stars = evalStarField(dir, dir.y, uTime) * uNightAmount * mix(0.76, 1.0, moonWash);
+      // Milky Way softly reveals itself after the first bright stars appear
+      float mwReveal = smoothstep(0.32, 0.96, uNightAmount);
+      vec3 milkyWay = evalDesertMilkyWay(dir, dir.y, uTime) * mwReveal * moonWash;
+      vec3 stars = evalStarField(dir, dir.y, uTime, uNightAmount) * mix(0.76, 1.0, moonWash);
       vec3 satellite = evalDesertSatellite(dir, uTime) * smoothstep(0.35, 0.90, uNightAmount);
 
       sky += airglow + zodiacal + milkyWay + max(vec3(0.0), stars) + satellite + venus;

@@ -426,6 +426,8 @@ export function createDesertScene(
     );
     updateCloudWeather(elapsed);
   }
+  let nightCycleArmed = false;
+  let sawNightThisCycle = false;
   randomizeSkyState(0);
 
   // 1. Procedural Dynamic Atmospheric Sky Dome
@@ -708,8 +710,20 @@ export function createDesertScene(
   const effects = createDesertCharacterEffects(charTextures.footprintMap, textures.dustSpriteMap);
   scene.add(effects.group);
 
-  function syncTimeOfDayUniforms(hour: number): void {
+  function syncTimeOfDayUniforms(hour: number, elapsed = 0): void {
     evaluateTimeOfDay(hour, tod);
+    if (tod.nightAmount <= 0.005) {
+      if (sawNightThisCycle) {
+        nightCycleArmed = true;
+        sawNightThisCycle = false;
+      }
+    } else {
+      if (nightCycleArmed) {
+        randomizeSkyState(elapsed);
+        nightCycleArmed = false;
+      }
+      sawNightThisCycle = true;
+    }
     sharedSunUniform.value.copy(tod.sunDir);
     sharedMoonUniform.value.copy(tod.moonDir);
     sharedLightUniform.value.copy(tod.lightDir);
@@ -1140,7 +1154,7 @@ export function createDesertScene(
       if (Math.abs(targetTimeHour - currentTimeHour) <= 0.0004) {
         currentTimeHour = targetTimeHour;
       }
-      syncTimeOfDayUniforms(currentTimeHour);
+      syncTimeOfDayUniforms(currentTimeHour, elapsedTime);
     }
 
     let moveF = 0;
@@ -1602,6 +1616,8 @@ export function createDesertScene(
       fpTargetPitch = -0.02;
       fpBobPhase = 0;
       fpBobAmp = 0;
+      nightCycleArmed = false;
+      sawNightThisCycle = false;
       randomizeSkyState(elapsedTime);
       fpLandingDip = 0;
       _camLookCur.set(playerX, playerY + 0.94, playerZ);
