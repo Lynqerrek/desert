@@ -836,39 +836,39 @@ vec3 evalDesertMilkyWay(vec3 dir, float worldY, float time) {
 
   float dustMacro = mwFbm(p * 1.96 + warp * 1.22 + vec3(-4.2, 8.1, 2.3));
   float dustTendril = mwRidged(p * 3.85 + warp * 0.95 + vec3(9.4, -3.7, 6.2));
-  float dustMask = clamp(riftLane * smoothstep(0.26, 0.68, dustMacro * 0.54 + dustTendril * 0.60), 0.0, 1.0);
+  float dustMask = clamp(riftLane * smoothstep(0.20, 0.90, dustMacro * 0.52 + dustTendril * 0.54), 0.0, 1.0);
 
-  float corePockets = smoothstep(0.56, 0.85, dustTendril) * exp(-lat2 * 48.0) * (0.38 + 0.52 * wideCore);
-  float totalDust = clamp(dustMask * 0.92 + corePockets * 0.46, 0.0, 0.94);
+  float corePockets = smoothstep(0.52, 0.94, dustTendril) * exp(-lat2 * 44.0) * (0.28 + 0.42 * wideCore);
+  float totalDust = clamp(dustMask * 0.72 + corePockets * 0.34, 0.0, 0.78);
   float transmittance = 1.0 - totalDust;
 
-  // Wadi Rum / Atacama palette shifted between crisp silver-blue and honey-amber per visit
+  // Wadi Rum / Atacama palette shifted between luminous sapphire-silver and honey-amber per night
   float warmShift = clamp(uSkyMood.w, 0.0, 1.0);
-  vec3 outerCol = mix(vec3(0.022, 0.048, 0.112), vec3(0.028, 0.040, 0.088), warmShift);
-  vec3 armCol   = mix(vec3(0.128, 0.158, 0.214), vec3(0.156, 0.148, 0.172), warmShift);
-  vec3 sandCol  = mix(vec3(0.285, 0.250, 0.210), vec3(0.382, 0.268, 0.168), warmShift);
-  vec3 coreCol  = mix(vec3(0.595, 0.485, 0.340), vec3(0.745, 0.480, 0.245), warmShift);
-  vec3 hotCore  = mix(vec3(0.865, 0.825, 0.720), vec3(0.960, 0.785, 0.560), warmShift);
-  vec3 coralH   = vec3(0.460, 0.185, 0.155);
-  vec3 refBlue  = vec3(0.160, 0.265, 0.460);
+  vec3 outerCol = mix(vec3(0.022, 0.056, 0.145), vec3(0.032, 0.044, 0.112), warmShift);
+  vec3 armCol   = mix(vec3(0.135, 0.175, 0.275), vec3(0.168, 0.152, 0.218), warmShift);
+  vec3 sandCol  = mix(vec3(0.295, 0.255, 0.235), vec3(0.415, 0.275, 0.185), warmShift);
+  vec3 coreCol  = mix(vec3(0.625, 0.495, 0.370), vec3(0.795, 0.495, 0.265), warmShift);
+  vec3 hotCore  = mix(vec3(0.880, 0.840, 0.755), vec3(0.980, 0.795, 0.585), warmShift);
+  vec3 coralH   = vec3(0.540, 0.205, 0.235);
+  vec3 refBlue  = vec3(0.185, 0.315, 0.560);
 
-  vec3 mw = outerCol * outerGlow * 0.86;
-  mw += mix(armCol, sandCol, 0.30 + 0.60 * wideCore) * midBand * 0.56;
-  mw += mix(sandCol, coreCol, smoothstep(0.18, 0.88, coreProx * 0.85 + fineClouds * 0.45 + starCloudPeaks * 0.30)) * innerSpine * 0.68;
-  mw += coreCol * coreBulge * 0.46;
+  vec3 mw = outerCol * outerGlow * 0.95;
+  mw += mix(armCol, sandCol, 0.30 + 0.60 * wideCore) * midBand * 0.60;
+  mw += mix(sandCol, coreCol, smoothstep(0.18, 0.88, coreProx * 0.85 + fineClouds * 0.45 + starCloudPeaks * 0.30)) * innerSpine * 0.72;
+  mw += coreCol * coreBulge * 0.50;
 
   float brightKnot = smoothstep(0.50, 0.86, fineClouds * 0.85 + microTex * 0.25) * innerSpine * (coreProx + starCloudPeaks * 0.45);
-  mw += hotCore * brightKnot * 0.62;
+  mw += hotCore * brightKnot * 0.64;
 
-  float emissionSpot = smoothstep(0.76, 0.94, dustTendril * 0.58 + fineClouds * 0.58)
-                     * exp(-lat2 * 150.0) * (0.25 + 0.75 * coreProx + 0.4 * sDot);
-  mw += coralH * emissionSpot * 0.42;
+  float emissionSpot = smoothstep(0.72, 0.94, dustTendril * 0.58 + fineClouds * 0.58)
+                     * exp(-lat2 * 135.0) * (0.28 + 0.72 * coreProx + 0.42 * sDot);
+  mw += coralH * emissionSpot * 0.54;
 
-  float refSpot = smoothstep(0.78, 0.95, clouds * 0.62 + (1.0 - dustTendril) * 0.52)
-                * exp(-lat2 * 110.0) * (0.18 + 0.65 * cyDot + 0.35 * nDot);
-  mw += refBlue * refSpot * 0.36;
+  float refSpot = smoothstep(0.74, 0.95, clouds * 0.62 + (1.0 - dustTendril) * 0.52)
+                * exp(-lat2 * 98.0) * (0.22 + 0.65 * cyDot + 0.38 * nDot);
+  mw += refBlue * refSpot * 0.48;
 
-  mw *= mix(0.11, 1.0, transmittance);
+  mw *= mix(0.28, 1.0, transmittance);
 
   float riftEdge = smoothstep(0.10, 0.45, totalDust) * (1.0 - smoothstep(0.50, 0.92, totalDust));
   vec3 edgeTint = mix(vec3(0.036, 0.044, 0.068), vec3(0.072, 0.048, 0.030), wideCore);
