@@ -5,16 +5,9 @@
  * along foreground crests and distant horizons.
  */
 
-export const SUN_DIRECTION = {
-  x: -0.78,
-  y: 0.126,
-  z: -0.613,
-} as const;
+import { SUN_DIRECTION, WIND_DIR } from './desertConfig';
 
-export const WIND_DIR = {
-  x: 0.86,
-  z: 0.51,
-} as const;
+export { SUN_DIRECTION, WIND_DIR };
 
 function fract(x: number): number {
   return x - Math.floor(x);

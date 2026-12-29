@@ -1,0 +1,2022 @@
+{
+  "_meta": {
+    "source": "src/scene/desertConfig.ts + src/scene/timeOfDayData.ts",
+    "colorSpaceNote": "All [r,g,b] arrays are LINEAR HDR. All *Hex fields (and their integer counterparts) are sRGB 0xRRGGBB.",
+    "coordinateNote": "Three.js RH Y-up meters -> s&box (Source 2) RH Z-up inches via sx=-z, sy=-x, sz=y (det=+1), scale=39.37007874."
+  },
+  "coordinateSystem": {
+    "web": {
+      "handedness": "right-handed",
+      "upAxis": "+Y",
+      "forwardAxis": "-Z",
+      "rightAxis": "+X",
+      "unitsPerMeter": 1
+    },
+    "sbox": {
+      "handedness": "right-handed",
+      "upAxis": "+Z",
+      "forwardAxis": "+X",
+      "leftAxis": "+Y",
+      "unitsPerMeter": 39.37007874
+    },
+    "metersToInches": 39.37007874,
+    "inchesToMeters": 0.0254,
+    "threeToSboxMatrixNote": "sx = -z, sy = -x, sz = y (det = +1)",
+    "sboxToThreeMatrixNote": "x = -sy, y = sz, z = -sx (det = +1)"
+  },
+  "defaultTimeHour": 18.75,
+  "sunDirection": {
+    "threeJs": {
+      "x": -0.78,
+      "y": 0.126,
+      "z": -0.613
+    },
+    "threeJsNormalized": {
+      "x": -0.7799824505922903,
+      "y": 0.12599716509567765,
+      "z": -0.6129862079654794
+    },
+    "sboxNormalized": {
+      "x": 0.6129862079654794,
+      "y": 0.7799824505922903,
+      "z": 0.12599716509567765
+    }
+  },
+  "wind": {
+    "dirThreeJs": {
+      "x": 0.86,
+      "z": 0.51
+    },
+    "dirNormThreeJs": {
+      "x": 0.8601290290322582,
+      "z": 0.5100765172168044
+    },
+    "perpNormThreeJs": {
+      "x": -0.5100765172168044,
+      "z": 0.8601290290322582
+    },
+    "dirNormSbox": {
+      "x": -0.5100765172168044,
+      "y": -0.8601290290322582,
+      "z": 0
+    },
+    "perpNormSbox": {
+      "x": -0.8601290290322582,
+      "y": 0.5100765172168044,
+      "z": 0
+    }
+  },
+  "celestialBasis": {
+    "orbitTiltRad": 0.36,
+    "defaultHour": 18.75,
+    "threeJs": {
+      "e1": {
+        "x": -0.7799824505922903,
+        "y": 0.12599716509567765,
+        "z": -0.6129862079654794
+      },
+      "e2": {
+        "x": 0.310388658234828,
+        "y": 0.9284382889707281,
+        "z": -0.20411081405033293
+      },
+      "orbitNormal": {
+        "x": -0.5434024821504118,
+        "y": 0.3494668195422264,
+        "z": 0.7632736628705411
+      }
+    },
+    "sbox": {
+      "e1": {
+        "x": 0.6129862079654794,
+        "y": 0.7799824505922903,
+        "z": 0.12599716509567765
+      },
+      "e2": {
+        "x": 0.20411081405033293,
+        "y": -0.310388658234828,
+        "z": 0.9284382889707281
+      },
+      "orbitNormal": {
+        "x": -0.7632736628705411,
+        "y": 0.5434024821504118,
+        "z": 0.3494668195422264
+      }
+    }
+  },
+  "terrainConfig": {
+    "secondaryMean": 0.396,
+    "tertiaryMean": 0.634,
+    "clipLevels": 7,
+    "clipBaseStepMeters": 0.5,
+    "clipHalfN": 80,
+    "clipHoleHalf": 39,
+    "fineFadeRange": [
+      80,
+      260
+    ],
+    "tertiaryDetailRange": [
+      260,
+      820
+    ],
+    "secondaryDetailRange": [
+      900,
+      1650
+    ],
+    "megaHeight": 26,
+    "primaryHeight": 13.5,
+    "secondaryHeight": 4.2,
+    "tertiaryHeight": 1.95,
+    "hummockHeight": 0.42,
+    "albedoLinear": {
+      "honeyQuartz": [
+        0.47,
+        0.3,
+        0.185
+      ],
+      "roseTerracotta": [
+        0.43,
+        0.225,
+        0.145
+      ],
+      "boneOchre": [
+        0.51,
+        0.36,
+        0.235
+      ],
+      "troughFerric": [
+        0.28,
+        0.165,
+        0.115
+      ]
+    },
+    "f0": 0.042,
+    "roughnessMin": 0.46,
+    "roughnessMax": 0.97,
+    "roughnessTrough": 0.88,
+    "roughnessCrest": 0.6,
+    "fog": {
+      "lowDustHeightDecay": 0.032,
+      "lowDustFactor": 0.35,
+      "baseDensity": 0.00142,
+      "lowDustDensityAdd": 0.00055,
+      "exponent": 1.32,
+      "edgeMeltStartMeters": 1380,
+      "edgeMeltEndMeters": 2180,
+      "sunGlazeStrength": 0.25
+    }
+  },
+  "skyConfig": {
+    "domeRadiusMeters": 4200,
+    "sunDiscRadiusRad": 0.029,
+    "moonRadiusRad": 0.068,
+    "ringInnerRadiusRatio": 1.44,
+    "ringOuterRadiusRatio": 3.12,
+    "cloudShell": {
+      "earthRadius": 45,
+      "baseRadius": 46.85,
+      "topRadius": 49.35,
+      "marchSteps": 16,
+      "maxMarchDist": 8.6,
+      "baseThreshLowOpacity": 0.548,
+      "baseThreshHighOpacity": 0.49
+    },
+    "atmosphere": {
+      "horizonExp": 5.6,
+      "venusCenter": 0.075,
+      "venusWidth": 0.072,
+      "venusWeight": 0.48,
+      "earthShadowTop": 0.055,
+      "earthShadowWeight": 0.65,
+      "mieWideExp": 3.3,
+      "mieWideWeight": 0.58,
+      "mieTightExp": 6.4,
+      "mieTightWeight": 0.72,
+      "dustApronExp": 17.5,
+      "dustApronWeight": 0.62,
+      "coronaExp": 14,
+      "coronaWeight": 0.46
+    },
+    "cloudBaseBiasRange": [
+      -0.044,
+      0.046
+    ],
+    "cloudBreathAmp": 0.014,
+    "cloudBreathFreq": 0.022
+  },
+  "cameraConfig": {
+    "fovDeg": 54,
+    "nearMeters": 0.18,
+    "farMeters": 4600,
+    "thirdPerson": {
+      "distance": 3.95,
+      "minDistance": 1.4,
+      "maxDistance": 14.5,
+      "pitch": 0.2,
+      "minPitch": -0.34,
+      "maxPitch": 0.98,
+      "lookHeightOffset": 0.94,
+      "shoulderOffset": 0.18
+    },
+    "firstPerson": {
+      "eyeHeight": 1.56,
+      "minPitch": -1.24,
+      "maxPitch": 1.38
+    },
+    "aerial": {
+      "defaultAltitude": 7.2,
+      "minAltitude": 1.5,
+      "maxAltitude": 62,
+      "defaultPitch": -0.055,
+      "minPitch": -0.78,
+      "maxPitch": 0.92
+    }
+  },
+  "movementConfig": {
+    "walkSpeedMps": 2.45,
+    "runSpeedMps": 5.85,
+    "jumpVelocityMps": 6.2,
+    "gravityMps2": 16.5,
+    "jumpBufferSec": 0.16,
+    "aerialBaseSpeedMps": 16,
+    "aerialSprintMultiplier": 2.6
+  },
+  "particleConfig": {
+    "windDriftSheets": {
+      "count": 1100,
+      "spanMeters": 168
+    },
+    "airSandGrains": {
+      "count": 6400,
+      "spanMeters": 32
+    },
+    "floatingDustMotes": {
+      "count": 2400,
+      "spanMeters": 34
+    },
+    "sandSlideCascades": {
+      "count": 3200,
+      "spanMeters": 42
+    }
+  },
+  "trackConfig": {
+    "worldSpanMeters": 16,
+    "resolution": 1024,
+    "reliefMeters": 0.14,
+    "chunkSize": 32,
+    "chunkGrid": 32
+  },
+  "textureChannelLayout": {
+    "primaryRippleMap": {
+      "size": 1024,
+      "colorSpace": "linear (NoColorSpace)",
+      "R": "tangent-space normal X (packed 0..1 -> -1..1)",
+      "G": "tangent-space normal Z (packed 0..1 -> -1..1)",
+      "B": "height (0..1)",
+      "A": "crest micro-mask (0..1)"
+    },
+    "secondaryRippleMap": {
+      "size": 1024,
+      "colorSpace": "linear (NoColorSpace)",
+      "R": "tangent-space normal X (packed 0..1 -> -1..1)",
+      "G": "tangent-space normal Z (packed 0..1 -> -1..1)",
+      "B": "height (0..1)",
+      "A": "trough mineral streak mask (0..1)"
+    },
+    "grainDetailMap": {
+      "size": 1024,
+      "colorSpace": "linear (NoColorSpace)",
+      "R": "tangent-space normal X (packed 0..1 -> -1..1)",
+      "G": "tangent-space normal Z (packed 0..1 -> -1..1)",
+      "B": "grain height (0..1)",
+      "A": "quartz sparkle facet weight (0..1)"
+    },
+    "sandColorMap": {
+      "size": 1024,
+      "colorSpace": "sRGB",
+      "RGB": "micro grain mineral albedo modulation",
+      "A": "255"
+    },
+    "trackMap": {
+      "size": 1024,
+      "colorSpace": "linear (NoColorSpace), flipY=false",
+      "R": "signed sand height (128 = neutral flat, <128 = cavity, >128 = berm)",
+      "G": "disturbance / ripple erasure mask (0..255)",
+      "B": "compaction & cavity AO weight (0..255)",
+      "A": "fresh sheared ridge sharpness (0..255)"
+    },
+    "trackMask": {
+      "size": 32,
+      "colorSpace": "linear (R8, NearestFilter)",
+      "R": "conservative 1-chunk dilated occupancy mask for GPU early-out"
+    }
+  },
+  "presets": {
+    "NIGHT": {
+      "zenith": [
+        0.001,
+        0.0028,
+        0.018
+      ],
+      "upperSky": [
+        0.0025,
+        0.007,
+        0.042
+      ],
+      "midSky": [
+        0.008,
+        0.02,
+        0.078
+      ],
+      "warmHorizon": [
+        0.026,
+        0.036,
+        0.115
+      ],
+      "antiHorizon": [
+        0.012,
+        0.022,
+        0.072
+      ],
+      "venus": [
+        0.018,
+        0.016,
+        0.058
+      ],
+      "solarHorizon": [
+        0.038,
+        0.046,
+        0.135
+      ],
+      "earthShadow": [
+        0.004,
+        0.008,
+        0.028
+      ],
+      "mieWide": [
+        0.045,
+        0.072,
+        0.165
+      ],
+      "mieTight": [
+        0.068,
+        0.105,
+        0.22
+      ],
+      "apronAnti": [
+        0.009,
+        0.015,
+        0.046
+      ],
+      "apronSun": [
+        0.022,
+        0.034,
+        0.095
+      ],
+      "sunDiscLow": [
+        0,
+        0,
+        0
+      ],
+      "sunDiscHigh": [
+        0,
+        0,
+        0
+      ],
+      "corona": [
+        0,
+        0,
+        0
+      ],
+      "cloudCool": [
+        0.007,
+        0.014,
+        0.038
+      ],
+      "cloudWarm": [
+        0.052,
+        0.082,
+        0.165
+      ],
+      "cloudEdge": [
+        0.14,
+        0.21,
+        0.36
+      ],
+      "cloudOpacity": 0.11,
+      "fogGlaze": [
+        0.016,
+        0.03,
+        0.09
+      ],
+      "fogDensityScale": 0.76,
+      "directLight": [
+        0.34,
+        0.48,
+        0.96
+      ],
+      "skyFillZenith": [
+        0.009,
+        0.018,
+        0.068
+      ],
+      "skyFillHorizon": [
+        0.014,
+        0.024,
+        0.064
+      ],
+      "sandBounce": [
+        0.004,
+        0.006,
+        0.018
+      ],
+      "rimScatter": [
+        0.22,
+        0.36,
+        0.82
+      ],
+      "glint": [
+        1.35,
+        1.55,
+        2.15
+      ],
+      "coolDust": [
+        0.042,
+        0.065,
+        0.135
+      ],
+      "warmDust": [
+        0.125,
+        0.185,
+        0.32
+      ],
+      "shadowGrain": [
+        0.09,
+        0.14,
+        0.26
+      ],
+      "litGrain": [
+        0.32,
+        0.45,
+        0.68
+      ],
+      "grainGlint": [
+        0.82,
+        0.91,
+        1
+      ],
+      "coolMote": [
+        0.12,
+        0.18,
+        0.34
+      ],
+      "warmMote": [
+        0.36,
+        0.49,
+        0.74
+      ],
+      "shadowSlide": [
+        0.09,
+        0.13,
+        0.24
+      ],
+      "warmSlide": [
+        0.28,
+        0.38,
+        0.58
+      ],
+      "slideGlint": [
+        0.82,
+        0.92,
+        1
+      ],
+      "puff": 4151432,
+      "effectGrain": 3821692,
+      "shadowTint": [
+        0.003,
+        0.006,
+        0.028
+      ],
+      "shadowOpacity": 0.72,
+      "keyColor": 10404095,
+      "keyIntensity": 0.72,
+      "hemiSky": 1451096,
+      "hemiGround": 658975,
+      "hemiIntensity": 0.28,
+      "rimColor": 6063328,
+      "rimIntensity": 0.48,
+      "envIntensity": 0.05,
+      "bg": 198166,
+      "exposure": 1,
+      "nightAmount": 1,
+      "moonAmount": 1,
+      "duskWarmth": 0,
+      "puffHex": "#3f5888",
+      "effectGrainHex": "#3a507c",
+      "keyColorHex": "#9ec0ff",
+      "hemiSkyHex": "#162458",
+      "hemiGroundHex": "#0a0e1f",
+      "rimColorHex": "#5c84e0",
+      "bgHex": "#030616"
+    },
+    "BLUE_HOUR": {
+      "zenith": [
+        0.042,
+        0.018,
+        0.145
+      ],
+      "upperSky": [
+        0.095,
+        0.036,
+        0.245
+      ],
+      "midSky": [
+        0.225,
+        0.078,
+        0.315
+      ],
+      "warmHorizon": [
+        0.44,
+        0.165,
+        0.38
+      ],
+      "antiHorizon": [
+        0.26,
+        0.125,
+        0.35
+      ],
+      "venus": [
+        0.48,
+        0.19,
+        0.42
+      ],
+      "solarHorizon": [
+        0.58,
+        0.22,
+        0.34
+      ],
+      "earthShadow": [
+        0.105,
+        0.048,
+        0.195
+      ],
+      "mieWide": [
+        0.52,
+        0.22,
+        0.44
+      ],
+      "mieTight": [
+        0.72,
+        0.32,
+        0.48
+      ],
+      "apronAnti": [
+        0.22,
+        0.115,
+        0.31
+      ],
+      "apronSun": [
+        0.52,
+        0.22,
+        0.38
+      ],
+      "sunDiscLow": [
+        0.85,
+        0.36,
+        0.42
+      ],
+      "sunDiscHigh": [
+        1.3,
+        0.68,
+        0.62
+      ],
+      "corona": [
+        0.62,
+        0.28,
+        0.46
+      ],
+      "cloudCool": [
+        0.088,
+        0.048,
+        0.165
+      ],
+      "cloudWarm": [
+        0.48,
+        0.22,
+        0.42
+      ],
+      "cloudEdge": [
+        0.76,
+        0.42,
+        0.62
+      ],
+      "cloudOpacity": 0.26,
+      "fogGlaze": [
+        0.32,
+        0.155,
+        0.32
+      ],
+      "fogDensityScale": 1.08,
+      "directLight": [
+        0.56,
+        0.38,
+        0.86
+      ],
+      "skyFillZenith": [
+        0.095,
+        0.068,
+        0.26
+      ],
+      "skyFillHorizon": [
+        0.2,
+        0.115,
+        0.28
+      ],
+      "sandBounce": [
+        0.085,
+        0.048,
+        0.105
+      ],
+      "rimScatter": [
+        0.66,
+        0.28,
+        0.62
+      ],
+      "glint": [
+        1.32,
+        0.96,
+        1.48
+      ],
+      "coolDust": [
+        0.28,
+        0.18,
+        0.38
+      ],
+      "warmDust": [
+        0.54,
+        0.3,
+        0.52
+      ],
+      "shadowGrain": [
+        0.34,
+        0.24,
+        0.44
+      ],
+      "litGrain": [
+        0.64,
+        0.46,
+        0.7
+      ],
+      "grainGlint": [
+        0.96,
+        0.86,
+        1
+      ],
+      "coolMote": [
+        0.4,
+        0.3,
+        0.56
+      ],
+      "warmMote": [
+        0.72,
+        0.52,
+        0.78
+      ],
+      "shadowSlide": [
+        0.32,
+        0.22,
+        0.42
+      ],
+      "warmSlide": [
+        0.58,
+        0.4,
+        0.64
+      ],
+      "slideGlint": [
+        0.94,
+        0.84,
+        1
+      ],
+      "puff": 10190516,
+      "effectGrain": 9137314,
+      "shadowTint": [
+        0.032,
+        0.016,
+        0.098
+      ],
+      "shadowOpacity": 0.44,
+      "keyColor": 12754672,
+      "keyIntensity": 0.94,
+      "hemiSky": 7755958,
+      "hemiGround": 4729428,
+      "hemiIntensity": 0.68,
+      "rimColor": 12612788,
+      "rimIntensity": 0.5,
+      "envIntensity": 0.17,
+      "bg": 2232374,
+      "exposure": 1.04,
+      "nightAmount": 0.48,
+      "moonAmount": 0.62,
+      "duskWarmth": 0.34,
+      "puffHex": "#9b7eb4",
+      "effectGrainHex": "#8b6ca2",
+      "keyColorHex": "#c29ef0",
+      "hemiSkyHex": "#7658b6",
+      "hemiGroundHex": "#482a54",
+      "rimColorHex": "#c074b4",
+      "bgHex": "#221036"
+    },
+    "DAWN": {
+      "zenith": [
+        0.022,
+        0.062,
+        0.215
+      ],
+      "upperSky": [
+        0.065,
+        0.135,
+        0.325
+      ],
+      "midSky": [
+        0.24,
+        0.22,
+        0.34
+      ],
+      "warmHorizon": [
+        0.84,
+        0.46,
+        0.34
+      ],
+      "antiHorizon": [
+        0.26,
+        0.26,
+        0.42
+      ],
+      "venus": [
+        0.62,
+        0.36,
+        0.44
+      ],
+      "solarHorizon": [
+        1.35,
+        0.72,
+        0.36
+      ],
+      "earthShadow": [
+        0.078,
+        0.102,
+        0.205
+      ],
+      "mieWide": [
+        1.28,
+        0.76,
+        0.42
+      ],
+      "mieTight": [
+        2.05,
+        1.32,
+        0.72
+      ],
+      "apronAnti": [
+        0.22,
+        0.21,
+        0.33
+      ],
+      "apronSun": [
+        1.34,
+        0.78,
+        0.42
+      ],
+      "sunDiscLow": [
+        2.15,
+        1.08,
+        0.48
+      ],
+      "sunDiscHigh": [
+        3.4,
+        2.48,
+        1.52
+      ],
+      "corona": [
+        1.58,
+        0.94,
+        0.48
+      ],
+      "cloudCool": [
+        0.24,
+        0.24,
+        0.36
+      ],
+      "cloudWarm": [
+        1.48,
+        0.88,
+        0.62
+      ],
+      "cloudEdge": [
+        2.15,
+        1.48,
+        1.02
+      ],
+      "cloudOpacity": 0.32,
+      "fogGlaze": [
+        0.56,
+        0.32,
+        0.18
+      ],
+      "fogDensityScale": 1,
+      "directLight": [
+        3.05,
+        1.88,
+        1.12
+      ],
+      "skyFillZenith": [
+        0.16,
+        0.22,
+        0.44
+      ],
+      "skyFillHorizon": [
+        0.32,
+        0.25,
+        0.34
+      ],
+      "sandBounce": [
+        0.16,
+        0.1,
+        0.08
+      ],
+      "rimScatter": [
+        1.52,
+        0.88,
+        0.48
+      ],
+      "glint": [
+        2.95,
+        2.15,
+        1.4
+      ],
+      "coolDust": [
+        0.54,
+        0.46,
+        0.52
+      ],
+      "warmDust": [
+        0.98,
+        0.74,
+        0.54
+      ],
+      "shadowGrain": [
+        0.76,
+        0.64,
+        0.54
+      ],
+      "litGrain": [
+        1,
+        0.88,
+        0.72
+      ],
+      "grainGlint": [
+        1,
+        0.96,
+        0.86
+      ],
+      "coolMote": [
+        0.8,
+        0.72,
+        0.66
+      ],
+      "warmMote": [
+        1,
+        0.88,
+        0.72
+      ],
+      "shadowSlide": [
+        0.72,
+        0.62,
+        0.52
+      ],
+      "warmSlide": [
+        0.98,
+        0.84,
+        0.66
+      ],
+      "slideGlint": [
+        1,
+        0.95,
+        0.84
+      ],
+      "puff": 15847091,
+      "effectGrain": 14657922,
+      "shadowTint": [
+        0.055,
+        0.062,
+        0.145
+      ],
+      "shadowOpacity": 0.56,
+      "keyColor": 16760978,
+      "keyIntensity": 2.48,
+      "hemiSky": 8296148,
+      "hemiGround": 8411720,
+      "hemiIntensity": 0.86,
+      "rimColor": 12751536,
+      "rimIntensity": 0.46,
+      "envIntensity": 0.26,
+      "bg": 3882340,
+      "exposure": 1,
+      "nightAmount": 0.06,
+      "moonAmount": 1,
+      "duskWarmth": 0.82,
+      "puffHex": "#f1ceb3",
+      "effectGrainHex": "#dfa982",
+      "keyColorHex": "#ffc092",
+      "hemiSkyHex": "#7e96d4",
+      "hemiGroundHex": "#805a48",
+      "rimColorHex": "#c292b0",
+      "bgHex": "#3b3d64"
+    },
+    "MORNING": {
+      "zenith": [
+        0.028,
+        0.14,
+        0.56
+      ],
+      "upperSky": [
+        0.075,
+        0.255,
+        0.72
+      ],
+      "midSky": [
+        0.21,
+        0.42,
+        0.78
+      ],
+      "warmHorizon": [
+        0.64,
+        0.59,
+        0.54
+      ],
+      "antiHorizon": [
+        0.4,
+        0.54,
+        0.74
+      ],
+      "venus": [
+        0.52,
+        0.52,
+        0.62
+      ],
+      "solarHorizon": [
+        0.96,
+        0.78,
+        0.54
+      ],
+      "earthShadow": [
+        0.3,
+        0.4,
+        0.58
+      ],
+      "mieWide": [
+        0.7,
+        0.62,
+        0.46
+      ],
+      "mieTight": [
+        1.32,
+        1.16,
+        0.86
+      ],
+      "apronAnti": [
+        0.46,
+        0.53,
+        0.64
+      ],
+      "apronSun": [
+        0.88,
+        0.74,
+        0.54
+      ],
+      "sunDiscLow": [
+        2.25,
+        1.84,
+        1.24
+      ],
+      "sunDiscHigh": [
+        3.45,
+        3.05,
+        2.38
+      ],
+      "corona": [
+        1.14,
+        0.98,
+        0.74
+      ],
+      "cloudCool": [
+        0.48,
+        0.59,
+        0.76
+      ],
+      "cloudWarm": [
+        1.06,
+        0.96,
+        0.84
+      ],
+      "cloudEdge": [
+        1.48,
+        1.38,
+        1.18
+      ],
+      "cloudOpacity": 0.24,
+      "fogGlaze": [
+        0.34,
+        0.27,
+        0.18
+      ],
+      "fogDensityScale": 0.78,
+      "directLight": [
+        2.62,
+        2.15,
+        1.56
+      ],
+      "skyFillZenith": [
+        0.14,
+        0.27,
+        0.56
+      ],
+      "skyFillHorizon": [
+        0.26,
+        0.28,
+        0.36
+      ],
+      "sandBounce": [
+        0.15,
+        0.105,
+        0.068
+      ],
+      "rimScatter": [
+        1.02,
+        0.82,
+        0.52
+      ],
+      "glint": [
+        2.6,
+        2.3,
+        1.86
+      ],
+      "coolDust": [
+        0.6,
+        0.56,
+        0.5
+      ],
+      "warmDust": [
+        0.9,
+        0.82,
+        0.68
+      ],
+      "shadowGrain": [
+        0.72,
+        0.62,
+        0.48
+      ],
+      "litGrain": [
+        0.94,
+        0.86,
+        0.72
+      ],
+      "grainGlint": [
+        1,
+        0.97,
+        0.9
+      ],
+      "coolMote": [
+        0.76,
+        0.7,
+        0.62
+      ],
+      "warmMote": [
+        0.94,
+        0.88,
+        0.74
+      ],
+      "shadowSlide": [
+        0.7,
+        0.6,
+        0.46
+      ],
+      "warmSlide": [
+        0.9,
+        0.82,
+        0.66
+      ],
+      "slideGlint": [
+        1,
+        0.96,
+        0.88
+      ],
+      "puff": 15125928,
+      "effectGrain": 13674110,
+      "shadowTint": [
+        0.036,
+        0.058,
+        0.152
+      ],
+      "shadowOpacity": 0.58,
+      "keyColor": 16768954,
+      "keyIntensity": 2.32,
+      "hemiSky": 8038628,
+      "hemiGround": 9462845,
+      "hemiIntensity": 0.8,
+      "rimColor": 11848944,
+      "rimIntensity": 0.34,
+      "envIntensity": 0.26,
+      "bg": 6786232,
+      "exposure": 0.8,
+      "nightAmount": 0,
+      "moonAmount": 0,
+      "duskWarmth": 0.18,
+      "puffHex": "#e6cda8",
+      "effectGrainHex": "#d0a67e",
+      "keyColorHex": "#ffdfba",
+      "hemiSkyHex": "#7aa8e4",
+      "hemiGroundHex": "#90643d",
+      "rimColorHex": "#b4ccf0",
+      "bgHex": "#678cb8"
+    },
+    "NOON": {
+      "zenith": [
+        0.02,
+        0.118,
+        0.52
+      ],
+      "upperSky": [
+        0.055,
+        0.228,
+        0.68
+      ],
+      "midSky": [
+        0.165,
+        0.375,
+        0.74
+      ],
+      "warmHorizon": [
+        0.54,
+        0.55,
+        0.58
+      ],
+      "antiHorizon": [
+        0.43,
+        0.53,
+        0.66
+      ],
+      "venus": [
+        0.48,
+        0.54,
+        0.64
+      ],
+      "solarHorizon": [
+        0.7,
+        0.66,
+        0.58
+      ],
+      "earthShadow": [
+        0.36,
+        0.45,
+        0.58
+      ],
+      "mieWide": [
+        0.36,
+        0.34,
+        0.3
+      ],
+      "mieTight": [
+        0.88,
+        0.85,
+        0.74
+      ],
+      "apronAnti": [
+        0.46,
+        0.52,
+        0.6
+      ],
+      "apronSun": [
+        0.64,
+        0.61,
+        0.54
+      ],
+      "sunDiscLow": [
+        2.4,
+        2.25,
+        1.88
+      ],
+      "sunDiscHigh": [
+        3.65,
+        3.45,
+        2.98
+      ],
+      "corona": [
+        0.88,
+        0.84,
+        0.74
+      ],
+      "cloudCool": [
+        0.48,
+        0.58,
+        0.74
+      ],
+      "cloudWarm": [
+        0.94,
+        0.92,
+        0.88
+      ],
+      "cloudEdge": [
+        1.26,
+        1.24,
+        1.18
+      ],
+      "cloudOpacity": 0.18,
+      "fogGlaze": [
+        0.19,
+        0.165,
+        0.125
+      ],
+      "fogDensityScale": 0.66,
+      "directLight": [
+        2.15,
+        1.82,
+        1.38
+      ],
+      "skyFillZenith": [
+        0.1,
+        0.21,
+        0.46
+      ],
+      "skyFillHorizon": [
+        0.19,
+        0.22,
+        0.3
+      ],
+      "sandBounce": [
+        0.11,
+        0.075,
+        0.048
+      ],
+      "rimScatter": [
+        0.68,
+        0.56,
+        0.4
+      ],
+      "glint": [
+        2.5,
+        2.3,
+        1.98
+      ],
+      "coolDust": [
+        0.62,
+        0.58,
+        0.52
+      ],
+      "warmDust": [
+        0.88,
+        0.82,
+        0.7
+      ],
+      "shadowGrain": [
+        0.72,
+        0.62,
+        0.5
+      ],
+      "litGrain": [
+        0.92,
+        0.85,
+        0.72
+      ],
+      "grainGlint": [
+        0.98,
+        0.96,
+        0.9
+      ],
+      "coolMote": [
+        0.72,
+        0.67,
+        0.58
+      ],
+      "warmMote": [
+        0.9,
+        0.85,
+        0.74
+      ],
+      "shadowSlide": [
+        0.7,
+        0.6,
+        0.48
+      ],
+      "warmSlide": [
+        0.88,
+        0.81,
+        0.68
+      ],
+      "slideGlint": [
+        0.98,
+        0.95,
+        0.88
+      ],
+      "puff": 14731428,
+      "effectGrain": 13409908,
+      "shadowTint": [
+        0.025,
+        0.042,
+        0.12
+      ],
+      "shadowOpacity": 0.62,
+      "keyColor": 16771788,
+      "keyIntensity": 2.25,
+      "hemiSky": 7776488,
+      "hemiGround": 9331256,
+      "hemiIntensity": 0.74,
+      "rimColor": 11980016,
+      "rimIntensity": 0.3,
+      "envIntensity": 0.22,
+      "bg": 6063282,
+      "exposure": 0.62,
+      "nightAmount": 0,
+      "moonAmount": 0,
+      "duskWarmth": 0,
+      "puffHex": "#e0c8a4",
+      "effectGrainHex": "#cc9e74",
+      "keyColorHex": "#ffeacc",
+      "hemiSkyHex": "#76a8e8",
+      "hemiGroundHex": "#8e6238",
+      "rimColorHex": "#b6ccf0",
+      "bgHex": "#5c84b2"
+    },
+    "AFTERNOON": {
+      "zenith": [
+        0.03,
+        0.125,
+        0.48
+      ],
+      "upperSky": [
+        0.08,
+        0.235,
+        0.64
+      ],
+      "midSky": [
+        0.235,
+        0.39,
+        0.7
+      ],
+      "warmHorizon": [
+        0.7,
+        0.55,
+        0.39
+      ],
+      "antiHorizon": [
+        0.36,
+        0.45,
+        0.64
+      ],
+      "venus": [
+        0.54,
+        0.46,
+        0.54
+      ],
+      "solarHorizon": [
+        1.12,
+        0.74,
+        0.39
+      ],
+      "earthShadow": [
+        0.25,
+        0.31,
+        0.46
+      ],
+      "mieWide": [
+        0.88,
+        0.64,
+        0.35
+      ],
+      "mieTight": [
+        1.56,
+        1.18,
+        0.68
+      ],
+      "apronAnti": [
+        0.39,
+        0.41,
+        0.52
+      ],
+      "apronSun": [
+        1.06,
+        0.72,
+        0.38
+      ],
+      "sunDiscLow": [
+        2.15,
+        1.48,
+        0.8
+      ],
+      "sunDiscHigh": [
+        3.4,
+        2.75,
+        1.85
+      ],
+      "corona": [
+        1.22,
+        0.9,
+        0.54
+      ],
+      "cloudCool": [
+        0.42,
+        0.5,
+        0.66
+      ],
+      "cloudWarm": [
+        1.2,
+        0.92,
+        0.66
+      ],
+      "cloudEdge": [
+        1.72,
+        1.38,
+        0.98
+      ],
+      "cloudOpacity": 0.24,
+      "fogGlaze": [
+        0.4,
+        0.27,
+        0.15
+      ],
+      "fogDensityScale": 0.8,
+      "directLight": [
+        2.72,
+        2.02,
+        1.28
+      ],
+      "skyFillZenith": [
+        0.14,
+        0.25,
+        0.52
+      ],
+      "skyFillHorizon": [
+        0.28,
+        0.26,
+        0.34
+      ],
+      "sandBounce": [
+        0.17,
+        0.115,
+        0.075
+      ],
+      "rimScatter": [
+        1.18,
+        0.8,
+        0.44
+      ],
+      "glint": [
+        2.72,
+        2.24,
+        1.56
+      ],
+      "coolDust": [
+        0.6,
+        0.5,
+        0.46
+      ],
+      "warmDust": [
+        0.92,
+        0.76,
+        0.56
+      ],
+      "shadowGrain": [
+        0.74,
+        0.6,
+        0.44
+      ],
+      "litGrain": [
+        0.94,
+        0.85,
+        0.68
+      ],
+      "grainGlint": [
+        1,
+        0.95,
+        0.84
+      ],
+      "coolMote": [
+        0.78,
+        0.69,
+        0.58
+      ],
+      "warmMote": [
+        0.94,
+        0.85,
+        0.68
+      ],
+      "shadowSlide": [
+        0.72,
+        0.58,
+        0.42
+      ],
+      "warmSlide": [
+        0.92,
+        0.8,
+        0.6
+      ],
+      "slideGlint": [
+        1,
+        0.94,
+        0.82
+      ],
+      "puff": 15255714,
+      "effectGrain": 13672048,
+      "shadowTint": [
+        0.04,
+        0.052,
+        0.132
+      ],
+      "shadowOpacity": 0.58,
+      "keyColor": 16765074,
+      "keyIntensity": 2.38,
+      "hemiSky": 7642330,
+      "hemiGround": 9462334,
+      "hemiIntensity": 0.82,
+      "rimColor": 12366558,
+      "rimIntensity": 0.38,
+      "envIntensity": 0.26,
+      "bg": 5664664,
+      "exposure": 0.82,
+      "nightAmount": 0,
+      "moonAmount": 0,
+      "duskWarmth": 0.42,
+      "puffHex": "#e8c8a2",
+      "effectGrainHex": "#d09e70",
+      "keyColorHex": "#ffd092",
+      "hemiSkyHex": "#749cda",
+      "hemiGroundHex": "#90623e",
+      "rimColorHex": "#bcb2de",
+      "bgHex": "#566f98"
+    },
+    "GOLDEN": {
+      "zenith": [
+        0.022,
+        0.072,
+        0.34
+      ],
+      "upperSky": [
+        0.075,
+        0.172,
+        0.48
+      ],
+      "midSky": [
+        0.32,
+        0.255,
+        0.335
+      ],
+      "warmHorizon": [
+        0.92,
+        0.46,
+        0.22
+      ],
+      "antiHorizon": [
+        0.28,
+        0.28,
+        0.48
+      ],
+      "venus": [
+        0.58,
+        0.33,
+        0.4
+      ],
+      "solarHorizon": [
+        1.56,
+        0.74,
+        0.22
+      ],
+      "earthShadow": [
+        0.15,
+        0.16,
+        0.3
+      ],
+      "mieWide": [
+        1.46,
+        0.8,
+        0.28
+      ],
+      "mieTight": [
+        2.42,
+        1.48,
+        0.62
+      ],
+      "apronAnti": [
+        0.28,
+        0.25,
+        0.38
+      ],
+      "apronSun": [
+        1.52,
+        0.78,
+        0.28
+      ],
+      "sunDiscLow": [
+        2.35,
+        1.12,
+        0.36
+      ],
+      "sunDiscHigh": [
+        3.65,
+        2.55,
+        1.32
+      ],
+      "corona": [
+        1.68,
+        0.94,
+        0.36
+      ],
+      "cloudCool": [
+        0.28,
+        0.26,
+        0.4
+      ],
+      "cloudWarm": [
+        1.65,
+        0.92,
+        0.44
+      ],
+      "cloudEdge": [
+        2.35,
+        1.52,
+        0.82
+      ],
+      "cloudOpacity": 0.34,
+      "fogGlaze": [
+        0.64,
+        0.32,
+        0.11
+      ],
+      "fogDensityScale": 0.94,
+      "directLight": [
+        3.28,
+        1.78,
+        0.74
+      ],
+      "skyFillZenith": [
+        0.14,
+        0.2,
+        0.44
+      ],
+      "skyFillHorizon": [
+        0.32,
+        0.22,
+        0.3
+      ],
+      "sandBounce": [
+        0.2,
+        0.12,
+        0.07
+      ],
+      "rimScatter": [
+        1.72,
+        0.88,
+        0.34
+      ],
+      "glint": [
+        3.18,
+        2.18,
+        1.18
+      ],
+      "coolDust": [
+        0.6,
+        0.46,
+        0.44
+      ],
+      "warmDust": [
+        1,
+        0.72,
+        0.42
+      ],
+      "shadowGrain": [
+        0.8,
+        0.62,
+        0.44
+      ],
+      "litGrain": [
+        1,
+        0.86,
+        0.62
+      ],
+      "grainGlint": [
+        1,
+        0.93,
+        0.78
+      ],
+      "coolMote": [
+        0.82,
+        0.68,
+        0.54
+      ],
+      "warmMote": [
+        1,
+        0.84,
+        0.6
+      ],
+      "shadowSlide": [
+        0.76,
+        0.6,
+        0.42
+      ],
+      "warmSlide": [
+        0.98,
+        0.8,
+        0.54
+      ],
+      "slideGlint": [
+        1,
+        0.92,
+        0.74
+      ],
+      "puff": 15910293,
+      "effectGrain": 14458986,
+      "shadowTint": [
+        0.045,
+        0.042,
+        0.115
+      ],
+      "shadowOpacity": 0.58,
+      "keyColor": 16754773,
+      "keyIntensity": 2.65,
+      "hemiSky": 7308488,
+      "hemiGround": 9722936,
+      "hemiIntensity": 0.86,
+      "rimColor": 12748442,
+      "rimIntensity": 0.46,
+      "envIntensity": 0.28,
+      "bg": 3881052,
+      "exposure": 0.96,
+      "nightAmount": 0,
+      "moonAmount": 0,
+      "duskWarmth": 0.76,
+      "puffHex": "#f2c595",
+      "effectGrainHex": "#dca06a",
+      "keyColorHex": "#ffa855",
+      "hemiSkyHex": "#6f84c8",
+      "hemiGroundHex": "#945c38",
+      "rimColorHex": "#c2869a",
+      "bgHex": "#3b385c"
+    },
+    "DUSK": {
+      "zenith": [
+        0.007,
+        0.011,
+        0.036
+      ],
+      "upperSky": [
+        0.024,
+        0.021,
+        0.068
+      ],
+      "midSky": [
+        0.118,
+        0.058,
+        0.112
+      ],
+      "warmHorizon": [
+        0.43,
+        0.148,
+        0.105
+      ],
+      "antiHorizon": [
+        0.145,
+        0.098,
+        0.148
+      ],
+      "venus": [
+        0.32,
+        0.155,
+        0.188
+      ],
+      "solarHorizon": [
+        0.96,
+        0.35,
+        0.105
+      ],
+      "earthShadow": [
+        0.048,
+        0.045,
+        0.082
+      ],
+      "mieWide": [
+        1,
+        0.42,
+        0.14
+      ],
+      "mieTight": [
+        1.58,
+        0.78,
+        0.29
+      ],
+      "apronAnti": [
+        0.115,
+        0.078,
+        0.118
+      ],
+      "apronSun": [
+        1.06,
+        0.47,
+        0.175
+      ],
+      "sunDiscLow": [
+        1.68,
+        0.58,
+        0.18
+      ],
+      "sunDiscHigh": [
+        2.9,
+        1.68,
+        0.8
+      ],
+      "corona": [
+        1.22,
+        0.49,
+        0.18
+      ],
+      "cloudCool": [
+        0.115,
+        0.072,
+        0.118
+      ],
+      "cloudWarm": [
+        1.18,
+        0.46,
+        0.24
+      ],
+      "cloudEdge": [
+        1.75,
+        0.85,
+        0.42
+      ],
+      "cloudOpacity": 0.36,
+      "fogGlaze": [
+        0.42,
+        0.16,
+        0.06
+      ],
+      "fogDensityScale": 1,
+      "directLight": [
+        2.65,
+        1.12,
+        0.44
+      ],
+      "skyFillZenith": [
+        0.098,
+        0.098,
+        0.202
+      ],
+      "skyFillHorizon": [
+        0.245,
+        0.142,
+        0.188
+      ],
+      "sandBounce": [
+        0.145,
+        0.075,
+        0.06
+      ],
+      "rimScatter": [
+        1.28,
+        0.49,
+        0.21
+      ],
+      "glint": [
+        2.5,
+        1.4,
+        0.75
+      ],
+      "coolDust": [
+        0.42,
+        0.29,
+        0.3
+      ],
+      "warmDust": [
+        0.86,
+        0.54,
+        0.31
+      ],
+      "shadowGrain": [
+        0.76,
+        0.56,
+        0.36
+      ],
+      "litGrain": [
+        0.98,
+        0.8,
+        0.54
+      ],
+      "grainGlint": [
+        1,
+        0.91,
+        0.74
+      ],
+      "coolMote": [
+        0.78,
+        0.58,
+        0.42
+      ],
+      "warmMote": [
+        0.97,
+        0.79,
+        0.56
+      ],
+      "shadowSlide": [
+        0.74,
+        0.54,
+        0.36
+      ],
+      "warmSlide": [
+        0.96,
+        0.76,
+        0.48
+      ],
+      "slideGlint": [
+        1,
+        0.9,
+        0.72
+      ],
+      "puff": 15119755,
+      "effectGrain": 13734239,
+      "shadowTint": [
+        0.045,
+        0.032,
+        0.068
+      ],
+      "shadowOpacity": 0.56,
+      "keyColor": 16745536,
+      "keyIntensity": 2.35,
+      "hemiSky": 6513052,
+      "hemiGround": 8144942,
+      "hemiIntensity": 0.82,
+      "rimColor": 10378603,
+      "rimIntensity": 0.48,
+      "envIntensity": 0.24,
+      "bg": 2038056,
+      "exposure": 1.05,
+      "nightAmount": 0,
+      "moonAmount": 0,
+      "duskWarmth": 1,
+      "puffHex": "#e6b58b",
+      "effectGrainHex": "#d1915f",
+      "keyColorHex": "#ff8440",
+      "hemiSkyHex": "#63619c",
+      "hemiGroundHex": "#7c482e",
+      "rimColorHex": "#9e5d6b",
+      "bgHex": "#1f1928"
+    }
+  },
+  "stops": [
+    {
+      "hour": 0,
+      "name": "NIGHT"
+    },
+    {
+      "hour": 4.8,
+      "name": "NIGHT"
+    },
+    {
+      "hour": 6,
+      "name": "BLUE_HOUR"
+    },
+    {
+      "hour": 7,
+      "name": "DAWN"
+    },
+    {
+      "hour": 9.2,
+      "name": "MORNING"
+    },
+    {
+      "hour": 13,
+      "name": "NOON"
+    },
+    {
+      "hour": 15.6,
+      "name": "AFTERNOON"
+    },
+    {
+      "hour": 17.5,
+      "name": "GOLDEN"
+    },
+    {
+      "hour": 18.75,
+      "name": "DUSK"
+    },
+    {
+      "hour": 19.75,
+      "name": "BLUE_HOUR"
+    },
+    {
+      "hour": 21,
+      "name": "NIGHT"
+    },
+    {
+      "hour": 24,
+      "name": "NIGHT"
+    }
+  ]
+}

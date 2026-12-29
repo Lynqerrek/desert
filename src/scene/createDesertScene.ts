@@ -7,6 +7,15 @@ import { createHumanBody, type ShadowCapsule } from './createHumanBody';
 import { createDesertCharacterEffects } from './desertEffects';
 import { createDesertWind } from './desertWind';
 import {
+  CAMERA_CONFIG,
+  MOVEMENT_CONFIG,
+  PARTICLE_CONFIG,
+  SKY_CONFIG,
+  TERRAIN_CONFIG,
+  WIND_DIR_NORM,
+  WIND_PERP_NORM,
+} from './desertConfig';
+import {
   createTimeOfDayState,
   DEFAULT_TIME_HOUR,
   evaluateTimeOfDay,
@@ -84,20 +93,19 @@ function detectSoftwareWebGL(): boolean {
  * - At 300m:          ~4.5 m  (smooth sweeping horizon ridges)
  * - Outer horizon:    +/-2200 m (4.4 km x 4.4 km seamless window)
  */
-const WIND_LEN = Math.hypot(0.86, 0.51);
-const WIND_UX = 0.86 / WIND_LEN;
-const WIND_UZ = 0.51 / WIND_LEN;
-const WIND_PX = -WIND_UZ;
-const WIND_PZ = WIND_UX;
+const WIND_UX = WIND_DIR_NORM.x;
+const WIND_UZ = WIND_DIR_NORM.z;
+const WIND_PX = WIND_PERP_NORM.x;
+const WIND_PZ = WIND_PERP_NORM.z;
 
 // 7-level GPU Geometry Clipmap (Hoppe / Losasso style):
 // Each level covers [-80, +80] cells in wind-aligned integer index coordinates.
 // Every level snaps strictly to integer multiples of (2 * cellStep) = parent cellStep,
 // locking vertices permanently in world space (ZERO vertex swimming or ridge waving).
-const CLIP_LEVELS = 7;
-const CLIP_BASE_STEP = 0.5; // Level 0: 0.50m spacing (2.7x sharper than before!)
-const CLIP_HALF_N = 80;     // 160x160 quads per level
-const CLIP_HOLE_HALF = 39;  // 1-cell overlap guarantees zero gap for any child shift in {-1,0,+1}
+const CLIP_LEVELS = TERRAIN_CONFIG.clipLevels;
+const CLIP_BASE_STEP = TERRAIN_CONFIG.clipBaseStepMeters;
+const CLIP_HALF_N = TERRAIN_CONFIG.clipHalfN;
+const CLIP_HOLE_HALF = TERRAIN_CONFIG.clipHoleHalf;
 
 /**
  * Builds one quadrant of a clipmap grid storing exact integer grid indices (ix, 0, iz) in `position`.
@@ -310,10 +318,10 @@ export function createDesertScene(
   scene.add(antiSunRim.target);
 
   const camera = new THREE.PerspectiveCamera(
-    54,
+    CAMERA_CONFIG.fovDeg,
     (container.clientWidth || window.innerWidth) / Math.max(container.clientHeight || window.innerHeight, 1),
-    0.18,
-    4600
+    CAMERA_CONFIG.nearMeters,
+    CAMERA_CONFIG.farMeters
   );
 
   const textures: DesertTextureSet = createDesertTextures(renderer);
@@ -431,7 +439,7 @@ export function createDesertScene(
   randomizeSkyState(0);
 
   // 1. Procedural Dynamic Atmospheric Sky Dome
-  const skyGeo = new THREE.SphereGeometry(4200, 48, 28);
+  const skyGeo = new THREE.SphereGeometry(SKY_CONFIG.domeRadiusMeters, 48, 28);
   const skyMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: SKY_VERTEX_SHADER,
@@ -537,8 +545,8 @@ export function createDesertScene(
   }
 
   // 3. Infinite Wind-Blown Sand & Dust Spindrift Sheets
-  const dustCount = 1100;
-  const dustSpan = 168;
+  const dustCount = PARTICLE_CONFIG.windDriftSheets.count;
+  const dustSpan = PARTICLE_CONFIG.windDriftSheets.spanMeters;
   const dustPositions = new Float32Array(dustCount * 3);
   const dustSeeds = new Float32Array(dustCount * 3);
   for (let i = 0; i < dustCount; i++) {
@@ -576,8 +584,8 @@ export function createDesertScene(
   scene.add(dustPoints);
 
   // 3b. Wind-Blown Air Sand Grains (plume-clustered, motion-streaked along live wind, dusk-lit)
-  const sandGrainCount = 6400;
-  const sandGrainSpan = 32;
+  const sandGrainCount = PARTICLE_CONFIG.airSandGrains.count;
+  const sandGrainSpan = PARTICLE_CONFIG.airSandGrains.spanMeters;
   const grainSheetPositions = new Float32Array(sandGrainCount * 3);
   const grainSheetSeeds = new Float32Array(sandGrainCount * 4);
   for (let i = 0; i < sandGrainCount; i++) {
@@ -619,8 +627,8 @@ export function createDesertScene(
   scene.add(grainSheetPoints);
 
   // 3b-2. Luminous Floating Dusk Dust Motes (slow eddies, warm forward-scatter bokeh)
-  const dustMoteCount = 2400;
-  const dustMoteSpan = 34;
+  const dustMoteCount = PARTICLE_CONFIG.floatingDustMotes.count;
+  const dustMoteSpan = PARTICLE_CONFIG.floatingDustMotes.spanMeters;
   const motePositions = new Float32Array(dustMoteCount * 3);
   const moteSeeds = new Float32Array(dustMoteCount * 4);
   for (let i = 0; i < dustMoteCount; i++) {
@@ -661,8 +669,8 @@ export function createDesertScene(
   scene.add(motePoints);
 
   // 3c. Terrain-Hugging Downhill Sand-Slide Cascades (real steepest-descent flow on dune slopes)
-  const sandSlideCount = 3200;
-  const sandSlideSpan = 42;
+  const sandSlideCount = PARTICLE_CONFIG.sandSlideCascades.count;
+  const sandSlideSpan = PARTICLE_CONFIG.sandSlideCascades.spanMeters;
   const slidePositions = new Float32Array(sandSlideCount * 3);
   const slideSeeds = new Float32Array(sandSlideCount * 4);
   for (let i = 0; i < sandSlideCount; i++) {
@@ -1192,8 +1200,8 @@ export function createDesertScene(
       );
       const slopeAhead = (groundAhead - groundHere) / 1.1;
 
-      const maxWalk = 2.45;
-      const maxRun = 5.85;
+      const maxWalk = MOVEMENT_CONFIG.walkSpeedMps;
+      const maxRun = MOVEMENT_CONFIG.runSpeedMps;
       // Gently slow steep uphill climbs and add subtle organic tailwind/headwind resistance
       const slopeSpeedScale = THREE.MathUtils.clamp(1.0 - slopeAhead * 0.42, 0.68, 1.15);
       const targetSpeed = (isSprinting ? maxRun : maxWalk) * slopeSpeedScale;
